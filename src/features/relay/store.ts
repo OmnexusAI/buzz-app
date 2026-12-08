@@ -2714,6 +2714,7 @@ export function createChannelStore(
       scanObservations,
       listing,
       follow,
+      exact = false,
     }: {
       complete?: ReadonlySet<string> | undefined;
       started?: ReadonlyMap<string, RelayEvent>;
@@ -2731,6 +2732,8 @@ export function createChannelStore(
        * `false` when the caller is the follow itself, `"retry"` when it is a
        * read someone asked for, which ignores an earlier stalled follow. */
       follow?: false | "retry";
+      /** An exact lookup's read: it never recovers a failed list. */
+      exact?: boolean;
     } = {},
   ) {
     if (disposed || !transport || !discovery) return;
@@ -2859,9 +2862,18 @@ export function createChannelStore(
       appliedEpoch = epoch;
       const asOf = now();
       const rosterAsOf = complete ? asOf : list.rosterAsOf;
+      // An exact lookup that lands after the list failed keeps its error and
+      // retry; the pass, or the roster, recovers it.
+      const failed =
+        exact && list.status === "error"
+          ? {
+              status: "error" as const,
+              ...(list.error !== undefined ? { error: list.error } : {}),
+            }
+          : { status: "ready" as const };
       setList(
         {
-          status: "ready",
+          ...failed,
           channels,
           ...(coverage ? { coverage } : {}),
           asOf,
@@ -3559,7 +3571,7 @@ export function createChannelStore(
             throw error;
           found.length = 0;
           for (const [id, roster] of started)
-            if (hasTag(roster, "t", "group")) ids.add(id);
+            if (tag(roster, "t") === "group") ids.add(id);
           continue;
         }
         for (const event of found) {
@@ -4060,6 +4072,7 @@ export function createChannelStore(
         deferPreviewAccessRestored: true,
         observedAt,
         follow: "retry",
+        exact: true,
       },
     );
     // Successful verified lookup may restore the same public version after
