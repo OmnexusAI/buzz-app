@@ -5563,6 +5563,26 @@ function Composer({
       });
       return !!token && input.current.insertChip(token);
     },
+    updateChip: (owner: string, chip: ComposerChip) => {
+      if (editing.target || !input.current) return false;
+      const token = composerToken({
+        kind: "plugin",
+        id: chip?.id,
+        label: chip?.label,
+        owner,
+        ...(chip?.context !== undefined ? { context: chip.context } : {}),
+      });
+      return (
+        !!token &&
+        input.current.updateChips(
+          (item) =>
+            item.kind === "plugin" &&
+            item.owner === owner &&
+            item.id === chip.id,
+          token,
+        )
+      );
+    },
     removeChip: (owner: string, id: string) =>
       input.current?.removeChips(
         (token) =>
@@ -5583,6 +5603,7 @@ function Composer({
       list: pluginChips,
       insert: accessoryCommands.insertChip,
       remove: accessoryCommands.removeChip,
+      update: accessoryCommands.updateChip,
     }),
     [pluginChips, accessoryCommands],
   );
