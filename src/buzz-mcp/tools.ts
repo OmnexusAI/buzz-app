@@ -66,6 +66,7 @@ import {
   threadChannel,
   threadReference,
 } from "../features/relay/thread-reference";
+import { metadataMembershipAuthority } from "../features/relay/membership-authority";
 import {
   editedTags,
   quoted as quotedValue,
@@ -3144,6 +3145,16 @@ class Tools {
       : "The community accepted the update but does not show it yet.";
   }
 
+  /** Whether the channel's metadata names a membership authority (NIP-MA),
+   * which decides its membership changes: an accepted one may wait for it. */
+  async decidedByAuthority(channel: string) {
+    return !!metadataMembershipAuthority(
+      (await this.metadata(channel).catch(() => undefined)) as
+        | RelayEvent
+        | undefined,
+    );
+  }
+
   /** Adds and removes members, each tried on its own, and reports each as the
    * roster shows it. `changed` is whether any was accepted. */
   async change(
@@ -3186,6 +3197,12 @@ class Tools {
     );
     const who = (key: string) =>
       names.has(key) ? `${key} ${names.get(key)}` : key;
+    const pending =
+      roster instanceof Error ||
+      add.some((key) => !refused.has(key) && !added(roster, key)) ||
+      remove.some((key) => !refused.has(key) && !removed(roster, key))
+        ? await this.decidedByAuthority(channel)
+        : false;
     // With no role asked for, the relay gives a new member the channel's
     // join_role, which is guest on an announce channel.
     const shown = (key: string) =>
@@ -3200,7 +3217,9 @@ class Tools {
           ? `${who(key)}: the community accepted it but ${roster.message}`
           : done?.(roster, key)
             ? `${verb} ${who(key)}${verb === "added" && (role || shown(key) !== "member") ? ` as ${shown(key)}` : ""}`
-            : `${who(key)}: the community accepted it but does not show it yet`;
+            : pending
+              ? `${who(key)}: requested; the channel's membership authority decides`
+              : `${who(key)}: the community accepted it but does not show it yet`;
     return {
       changed: refused.size < add.length + remove.length,
       lines: [
@@ -4524,6 +4543,11 @@ async function lifecycle(
   };
   const now = await until(shown, Boolean).catch(unread);
   if (now === true) return `${done[action]} ${channel}`;
+  if (
+    (action === "join" || action === "leave") &&
+    (await tools.decidedByAuthority(channel))
+  )
+    return `${action === "join" ? "Join" : "Leave"} requested; the channel's membership authority decides.`;
   return `The community accepted ${action} but ${now ? now.message : "does not show it yet"}.`;
 }
 
