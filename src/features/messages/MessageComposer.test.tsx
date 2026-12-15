@@ -19346,7 +19346,7 @@ it("sends a picked group as one chip whose group is checked and signed, without 
     [],
   ]);
   expect(g.signed()).toEqual([
-    { id: g.id, members: [first.pubkey, second.pubkey] },
+    { id: g.id, handle: "design", members: [first.pubkey, second.pubkey] },
   ]);
   expect(signedGroupMentions()).toEqual([]);
 });
