@@ -51,6 +51,7 @@ function setup(
   signer = true,
   preloaded?: (journal: ReadJournal) => ReadJournal,
   workflowAuthority = false,
+  relayInfo: { groups?: true; mentionableGroups?: true } = {},
 ) {
   const viewer = keypair(),
     relay = keypair(),
@@ -112,6 +113,7 @@ function setup(
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
       ...(workflowAuthority ? { archiveAuthority: relay.pubkey } : {}),
+      ...relayInfo,
       query,
       media: () => undefined,
       readState: signer ? host : { decode: host.decode },
@@ -1910,7 +1912,10 @@ it("previews a details message by its brief in activity and the Inbox", () => {
 });
 
 it("counts a g tag naming a group the viewer is in as a mention, and no other group's", async () => {
-  const h = setup();
+  const h = setup({}, true, undefined, false, {
+    groups: true,
+    mentionableGroups: true,
+  });
   h.grant("room");
   h.grant("team");
   h.emit([
@@ -1934,6 +1939,15 @@ it("counts a g tag naming a group the viewer is in as a mention, and no other gr
       .activity("room")
       .mentions?.map(({ messageId }) => messageId),
   ).toEqual([mine.id]);
+});
+
+it("counts no g tag as a mention where the relay doesn't advertise group mentions", () => {
+  const h = setup();
+  h.grant("room");
+  h.grant("team");
+  h.emit([metadata(h.relay, "team", "Team", 11, [["t", "group"]])]);
+  h.emit([message(h.alice, "room", "@team look", 20, [["g", "team"]])]);
+  expect(h.session.unread.activity("room").mentions ?? []).toEqual([]);
 });
 
 it("lists a top-level mention that cites or quotes a message, and keeps the snapshot through an unrelated publish", () => {
