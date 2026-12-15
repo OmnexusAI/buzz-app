@@ -486,6 +486,8 @@ export function createChannelStore(
         relayCommunity?: string | undefined;
         /** The relay advertises `buzz-groups`; group lookups need it. */
         groups?: true | undefined;
+        /** The relay advertises `buzz-mentionable-groups`. */
+        mentionableGroups?: true | undefined;
         /** A `viewerLookup` read these channels' metadata, or a mounted
          * link named a channel already known. */
         resolved?(ids: readonly string[]): void;
@@ -5825,6 +5827,15 @@ export function createChannelStore(
       transport ? transport.channelIdentity === true : undefined,
     // Only where the relay advertises groups, so Settings can hide them.
     ...(transport?.groups ? { findGroups } : {}),
+    // Group mentions reach the viewer through the groups they're in.
+    ...(transport?.groups && transport.mentionableGroups
+      ? {
+          viewerGroups: () =>
+            disposed || !discovery
+              ? []
+              : discovery.viewerGroups().map(({ id }) => id),
+        }
+      : {}),
     matchPublic,
     readDirectory,
     anyChannel,
