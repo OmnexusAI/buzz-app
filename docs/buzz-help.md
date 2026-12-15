@@ -118,8 +118,8 @@ if that desktop app is up and running.
   support them. Where the relay supports mentioning groups, owners and admins
   can open **Mention settings** from the group's ⋯ menu to let anyone mention the
   group and to set the handle people use, such as `@design-team`. Anyone can
-  then type `@design-team` in a message, or pick it from the @ suggestions, to
-  notify everyone in the group. People in the group who aren't in the channel
+  then pick it from the @ suggestions, or type `@design-team` and a space, to
+  add a group chip that notifies everyone in the group. People in the group who aren't in the channel
   aren't notified unless you turn on **Add when I send** above the composer.
   When another service decides who's in a group, its page says so and shows no
   members or member changes.
