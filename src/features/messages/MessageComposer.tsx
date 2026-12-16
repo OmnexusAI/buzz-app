@@ -3705,6 +3705,7 @@ function Composer({
   async function prepareRecipients(
     explicit: readonly string[],
     fromPill = false,
+    groups: readonly VerifiedGroupMention[] = [],
   ) {
     const channel = await session.channelWrites.refreshMembership(channelId);
     if (!currentAdmission())
@@ -3744,6 +3745,8 @@ function Composer({
     // joined in the meantime notifies too, so check the cap again here,
     // before anyone is added or the message queues.
     if (recipients.length > 32) throw new Error("Choose at most 32 recipients");
+    // The groups' members count too, before any agent joins for this send.
+    if (groups.length) checkRecipientLimit(recipients, groups);
     if (!recipients.length) {
       // An untagged send relies on a person being present; confirm it against
       // the fresh roster and agent inventory, not the rendered snapshot.
@@ -4172,6 +4175,8 @@ function Composer({
           signal: attempt.signal,
         });
         if (valueRef.current !== captured) return;
+        // No one joins whom the sender didn't see would be added.
+        outsideGroups.confirm(groups);
       }
       if (submission) {
         // SoloDraft filters the captured choices against its final recipient set.
@@ -4197,6 +4202,7 @@ function Composer({
         ({ recipients, references } = await prepareRecipients(
           recipients,
           fromPill,
+          groups,
         ));
       } else if (recipients.length || groups.length) {
         // A group chip alone still asks whether to add its missing people.
