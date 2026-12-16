@@ -177,6 +177,10 @@ export type MessageAttention = Readonly<{
    * viewer relayed it for an agent whose attestation may still verify, which
    * would make it that agent's counted mention. */
   pending?: boolean;
+  /** With `pending` and no category: a group the event names hasn't loaded
+   * yet, so once its lookup ends it may be a mention rather than thread
+   * attention. */
+  groupPending?: true;
   unread: boolean;
   viewing: boolean;
   /** This device marked the message unread (`markUnreadLocal`), whatever the
@@ -1767,7 +1771,8 @@ export function createUnread({
     // it waits on them, as a relayed mention waits on its attestation, and
     // the roster settles it either way. A reply still being looked up
     // waits on that lookup first.
-    if (!kind && !open && groupUnsettled(event))
+    const groupWait = !kind && groupUnsettled(event);
+    if (groupWait && !open)
       return Object.freeze({
         status: "unknown",
         category: "mention",
@@ -1805,6 +1810,7 @@ export function createUnread({
           : "ineligible",
       ...(kind ? { category: kind } : {}),
       ...(pending ? { pending: true } : {}),
+      ...(pending && groupWait ? { groupPending: true as const } : {}),
       ...(entry.mentioned && (!entry.agentQuiet || kind)
         ? { mentioned: true, ...(entry.viaGroup ? { viaGroup: true } : {}) }
         : {}),
