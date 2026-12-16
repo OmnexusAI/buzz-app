@@ -132,6 +132,13 @@ export function createAgentWorkspaces(
           check(signal);
           return signer;
         },
+        // The owner's membership, as discovery holds it once settled.
+        binding.session.membershipAuthority === true
+          ? (channel, key) =>
+              binding.session.channels
+                ?.get?.(channel)
+                ?.members?.includes(key) ?? false
+          : undefined,
       );
     };
     const known = async (workspace: string, signal: AbortSignal) => {
@@ -194,8 +201,19 @@ export function createAgentWorkspaces(
               signer,
             );
       check(signal);
+      // NIP-MA: who is a member is what the viewer's discovery took from the
+      // response (settled above), not the raw list: one it refused, or none held,
+      // lists nobody.
+      const held =
+        binding.session.membershipAuthority === true
+          ? (binding.session.channels?.get?.(id)?.members ?? [])
+          : undefined;
       const member = (key: string) =>
-        !!roster?.tags.some(([name, value]) => name === "p" && value === key);
+        held
+          ? held.includes(key)
+          : !!roster?.tags.some(
+              ([name, value]) => name === "p" && value === key,
+            );
       return {
         metadata,
         roster,
