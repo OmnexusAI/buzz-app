@@ -2204,7 +2204,7 @@ function Composer({
     (editing.target && (editing.locked || editDisabled)) ||
     false;
   /** Chips coming back into a reopened message rewrite its text as no one
-   * typed it, so they send no typing notice. */
+   * typed it, so that change is no edit of the viewer's. */
   const restoring = useRef(false);
   const notifyTyping = useTypingBroadcast(
     session.typing?.send,
@@ -6283,6 +6283,12 @@ function Composer({
                     saveDraft(next, "prefill");
                     return;
                   }
+                  // Chips coming back are no one's edit: the draft saves, but
+                  // the prefill stays the plugin's and no one is typing.
+                  if (restoring.current) {
+                    saveDraft(next, "editor");
+                    return;
+                  }
                   if (!editing.target) {
                     // The user's edit settles the seed on screen, as settled
                     // evidence does: clearing it lasts until the composer is
@@ -6294,8 +6300,7 @@ function Composer({
                   }
                   saveDraft(next, "editor");
                   completion.observe(true);
-                  if (textChanged && next.text.trim() && !restoring.current)
-                    notifyTyping();
+                  if (textChanged && next.text.trim()) notifyTyping();
                 }}
                 onFormatsChange={setActiveFormats}
                 onEditLink={setLinkEdit}
