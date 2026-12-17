@@ -335,6 +335,12 @@ it("counts the viewer's groups as loaded only once a group scan's rosters apply,
     channels.refreshList?.();
     const held = await pass("hold");
     expect(channels.viewerGroupsSettled?.()).toBe(false);
+    // An empty late scan changes no channel, but the list still publishes, so
+    // messages waiting on the viewer's groups check again.
+    let settledOnPublish = false;
+    const stop = channels.subscribeList(() => {
+      if (channels.viewerGroupsSettled?.()) settledOnPublish = true;
+    });
     await vi.waitFor(() => {
       // A pass's own revocation can retire the first group read; the one read
       // again answers then.
@@ -342,6 +348,8 @@ it("counts the viewer's groups as loaded only once a group scan's rosters apply,
       if (!held.signal?.aborted) held.respond([]);
       expect(channels.viewerGroupsSettled?.()).toBe(true);
     });
+    stop();
+    expect(settledOnPublish).toBe(true);
   } finally {
     owner.dispose();
   }

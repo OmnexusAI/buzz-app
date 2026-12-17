@@ -3761,6 +3761,9 @@ export function createChannelStore(
           groupsScanned = groupsBefore;
           return;
         }
+        // An empty or unchanged result publishes nothing on its own, but
+        // messages waiting on the viewer's groups need to hear they settled.
+        if (!groupsBefore) setList(list, true);
         // An exact lookup each, as a link would read it: one that fails
         // leaves the group unnamed for the next pass.
         const fresh = [...scanned].filter((id) => !discovery.named(id));
