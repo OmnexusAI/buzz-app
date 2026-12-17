@@ -121,8 +121,8 @@ if that desktop app is up and running.
   then pick it from the @ suggestions, or type `@design-team` and a space, to
   add a group chip that mentions the group. Its members in the conversation
   are notified. In a public channel, members who aren't in it may be
-  notified too, but can't open the message there. Where you can add members,
-  turn on **Add when I send** above the composer to add them first.
+  notified too. Where you can add members, turn on **Add when I send** above
+  the composer to add them first.
   When another service decides who's in a group, its page says so and shows no
   members or member changes.
 - **Canvas**: shared Markdown notes for a channel.
