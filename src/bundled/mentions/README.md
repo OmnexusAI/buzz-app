@@ -645,7 +645,9 @@ A reader:
 - MUST treat a `g` tag naming a group the reader is in as an addressed
   mention of the reader, like a `p` tag naming them, except on the reader's
   own message;
-- reads mentions addressed to its groups with `#g`, at parity with `#p`; and
+- reads mentions addressed to its groups with `#g`, at parity with `#p`, for
+  every group the reader is in: a group's earlier mentions stay after its
+  mentions are turned off, which gates only new sends; and
 - shows `@handle` as a group mention only when the message's `g` tag names
   that group and the handle names it unambiguously; otherwise the text stays
   text.

@@ -72,15 +72,12 @@ export function createInboxFeed({
     incomplete: [],
   });
   const listeners = new Set<() => void>();
-  /** The viewer's groups anyone may mention: only their mentions can exist. */
-  const mentionableGroups = () =>
-    (channels.viewerGroups?.() ?? []).filter(
-      (id) => channels.get?.(id)?.mentionable,
-    );
+  /** Every group the viewer is in: mentionable gates new sends only, so a
+   * group's earlier mentions stay readable after mentions are turned off. */
+  const groupsIn = () => channels.viewerGroups?.() ?? [];
   /** Groups a read has asked `#g` for since the feed was last cleared. */
   const groupsAsked = new Set<string>();
-  const newGroups = () =>
-    mentionableGroups().some((id) => !groupsAsked.has(id));
+  const newGroups = () => groupsIn().some((id) => !groupsAsked.has(id));
   // Metadata can hide a row without revoking access. Settle its overlays before
   // later ordinary metadata can reveal the retained mention.
   const admitted = (event: RelayEvent) => {
@@ -169,7 +166,7 @@ export function createInboxFeed({
     // Do not clear incomplete targets on retry: the new first read can re-admit
     // the old body before its stored overlays are checked again.
     // Taken before any read, so a failed read never asks again by itself.
-    const groups = mentionableGroups();
+    const groups = groupsIn();
     for (const id of groups) groupsAsked.add(id);
     work = (async () => {
       try {

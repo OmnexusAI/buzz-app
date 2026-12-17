@@ -109,7 +109,7 @@ it("reads addressed history independently of the retained unread window, never a
     { kinds: [40002, 9], "#p": [h.viewer.pubkey], limit: 50 },
   ]);
 });
-it("reads mentions of the viewer's mentionable groups beside its own, again once their groups arrive", async () => {
+it("reads mentions of every group the viewer is in beside its own, again once their groups arrive", async () => {
   const h = setup(false, true);
   h.admit([h.viewer.pubkey, h.alice.pubkey]);
   // Inbox loads before discovery has found the viewer's groups.
@@ -137,23 +137,26 @@ it("reads mentions of the viewer's mentionable groups beside its own, again once
   ];
   h.live.receive([...group(team, true), ...group(quiet, false)]);
   const grouped = message(h.alice, "room", "@team look", 20, [["g", team]]);
+  // Sent while the group was mentionable; mentions have since been turned
+  // off, and the mention stays.
+  const earlier = message(h.alice, "room", "@team earlier", 19, [["g", quiet]]);
   const elsewhere = message(h.alice, "room", "@other", 21, [
     ["g", "55555555-5555-4555-8555-555555555555"],
   ]);
   (await take(h, 9)).resolve([]);
   const groupRead = await take(h, 9);
-  groupRead.resolve([grouped, elsewhere]);
+  groupRead.resolve([grouped, earlier, elsewhere]);
   await vi.waitFor(() =>
     expect(
       h.session.unread.inbox().items.map((item) => item.messageId),
-    ).toEqual([grouped.id]),
+    ).toEqual([grouped.id, earlier.id]),
   );
-  // Only the group anyone may mention is read.
+  // Every group the viewer is in is read, mentionable now or not.
   expect(
-    h.query.mock.calls.flatMap(([filters]) =>
-      filters.flatMap((filter) => filter["#g"] ?? []),
-    ),
-  ).toEqual([team]);
+    h.query.mock.calls
+      .flatMap(([filters]) => filters.flatMap((filter) => filter["#g"] ?? []))
+      .sort(),
+  ).toEqual([team, quiet].sort());
 });
 it("reconciles live addressed updates and drops membership-revoked history before listeners", async () => {
   const h = setup();

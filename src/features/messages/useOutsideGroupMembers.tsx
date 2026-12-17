@@ -19,6 +19,7 @@ import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import type { ComposerSession } from "./composer-session";
 import type { GroupChip } from "./mention-draft";
 import styles from "./OutsideMentions.module.css";
+import { decides } from "./useOutsideMentions";
 
 const idle = () => () => {};
 const none = () => undefined;
@@ -64,10 +65,9 @@ export function useOutsideGroupMembers({
     snapshot,
     snapshot,
   );
-  const members = useListedChannel(
-    session.channels,
-    channelId,
-    (channel) => channel?.members,
+  // Shown and added where people outside are, as the person row decides.
+  const members = useListedChannel(session.channels, channelId, (channel) =>
+    decides(channel) ? channel?.members : undefined,
   );
   const dm = useListedChannel(
     session.channels,

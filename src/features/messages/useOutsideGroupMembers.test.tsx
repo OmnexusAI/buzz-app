@@ -197,3 +197,8 @@ it("names a group's people outside a DM, which adds no one from a mention", () =
   ).toHaveTextContent("2 people in @design aren't in this DM.");
   expect(screen.queryByRole("switch")).toBeNull();
 });
+
+it("shows no group row in a Solo chat, as the person row decides", () => {
+  setup(true, "solo");
+  expect(screen.queryByRole("group")).toBeNull();
+});

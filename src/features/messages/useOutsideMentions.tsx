@@ -47,7 +47,10 @@ const sentence = (text: string) => text.replace(/\.?$/, ".");
 
 /** Conversations where the sender decides, in the draft, whether to add
  * someone. In a DM only agents can be added, in place. */
-function decides(channel: ChannelSummary | undefined) {
+/** Where the draft decides about people outside the conversation: a
+ * listed channel or DM that allows outside mentions, never a Solo chat.
+ * Group members outside it follow the same rule. */
+export function decides(channel: ChannelSummary | undefined) {
   return (
     !!channel?.members &&
     allowsOutsideMentions(channel) &&
