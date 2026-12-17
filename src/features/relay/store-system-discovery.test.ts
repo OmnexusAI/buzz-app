@@ -296,7 +296,7 @@ it("keeps a confirmed system channel's saved history when a full pass completes"
   }
 });
 
-it("doesn't count the viewer's groups as loaded when the group scan fails, though the channel roster completes", async () => {
+it("counts the viewer's groups as loaded only once a group scan's rosters apply, never after a failed scan", async () => {
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   const owner = createRelaySession({
     ...wire.transport,
@@ -305,15 +305,13 @@ it("doesn't count the viewer's groups as loaded when the group scan fails, thoug
     mentionableGroups: true,
   });
   const channels = owner.session.channels;
-  async function pass(groupScan: "fail" | "succeed") {
+  /** One pass: the channel roster completes whatever the group read does. */
+  async function pass(groupScan: "fail" | "succeed" | "hold") {
     const before = channels.list().rosterAsOf;
-    await vi.waitFor(() => expect(wire.pending).toHaveLength(1));
-    wire.next().respond([]);
-    await vi.waitFor(() => expect(wire.pending).toHaveLength(1));
-    const groupRead = wire.next();
-    expect(groupRead.filters[0]).toMatchObject({ "#t": ["group"] });
+    const { systemRead, groupRead } = await optInReads(wire);
     if (groupScan === "fail") groupRead.fail(new Error("Group scan failed"));
-    else groupRead.respond([]);
+    else if (groupScan === "succeed") groupRead.respond([]);
+    systemRead.respond([]);
     await vi.waitFor(() => expect(wire.pending).toHaveLength(1));
     wire.next().respond([roster(relay, other, [viewer.pubkey])]);
     await vi.waitFor(() => {
@@ -326,14 +324,24 @@ it("doesn't count the viewer's groups as loaded when the group scan fails, thoug
       expect(channels.list().rosterAsOf).toBeDefined();
       expect(channels.list().rosterAsOf).not.toBe(before);
     });
+    return groupRead;
   }
   try {
     channels.ensureList();
     await pass("fail");
     expect(channels.viewerGroupsSettled?.()).toBe(false);
+    // A scan still out when the list is ready settles nothing until its
+    // rosters come back and apply.
     channels.refreshList?.();
-    await pass("succeed");
-    expect(channels.viewerGroupsSettled?.()).toBe(true);
+    const held = await pass("hold");
+    expect(channels.viewerGroupsSettled?.()).toBe(false);
+    await vi.waitFor(() => {
+      // A pass's own revocation can retire the first group read; the one read
+      // again answers then.
+      for (const request of wire.pending.splice(0)) request.respond([]);
+      if (!held.signal?.aborted) held.respond([]);
+      expect(channels.viewerGroupsSettled?.()).toBe(true);
+    });
   } finally {
     owner.dispose();
   }
