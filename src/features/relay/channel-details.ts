@@ -18,6 +18,7 @@ import {
   type ChannelDetailsDraft,
 } from "./channel-details-protocol";
 import {
+  channelIdentity,
   channelIdentityUnsupported,
   mentionableGroupsUnsupported,
 } from "./channel-labels";
@@ -441,7 +442,11 @@ export function createChannelDetails({
               base.version,
               !!manualRename && chosenName,
             );
-            against = current;
+            // Only a group's edit confirms against what it changed: another
+            // channel's readback must still show the whole draft, as sharing a
+            // Solo chat relies on its access and labels being exactly that.
+            against =
+              channelIdentity(metadata).type === "group" ? current : undefined;
             if (
               current.version !== base.version &&
               matchesDetails(current, draft)
@@ -470,7 +475,7 @@ export function createChannelDetails({
               rememberManualName(manualRename, id, current.name, draft.name);
             publicationStarted = true;
             await writer.publish(signed, signal);
-            const saved = await confirm(id, draft, current, signal);
+            const saved = await confirm(id, draft, against, signal);
             if (!saved.matched) throw new Error(uncertain);
             if (
               automaticName &&
