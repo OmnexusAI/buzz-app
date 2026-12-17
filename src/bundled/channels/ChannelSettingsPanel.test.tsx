@@ -581,12 +581,23 @@ it.each<[string, ChannelSummary, Role | undefined, boolean, boolean]>([
 
 it("names who manages membership in a channel with a membership authority", async () => {
   const authority = keypair().pubkey;
-  // The directory's snapshot is stable until a profile lands.
+  // A directory that loads a profile on demand and tells its subscribers.
   let directory = new Map<string, { name: string }>();
+  const listeners = new Set<() => void>();
   const profiles = {
     snapshot: () => directory,
-    subscribe: vi.fn(() => () => {}),
-    ensure: vi.fn(async () => {}),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    ensure: async (ids: readonly string[]) => {
+      await Promise.resolve();
+      directory = new Map([
+        ...directory,
+        ...ids.map((id) => [id, { name: "Roster Desk" }] as const),
+      ]);
+      for (const listener of listeners) listener();
+    },
   };
   const view = (channel: ChannelSummary) => (
     <ChannelSettingsPanel
@@ -602,15 +613,10 @@ it("names who manages membership in a channel with a membership authority", asyn
   expect(screen.queryByText("Membership")).not.toBeInTheDocument();
   rerender(view({ ...publicStream, membershipAuthority: authority }));
   expect(screen.getByText("Membership")).toBeVisible();
+  // Until a profile lands, the row names the authority by key.
   expect(screen.getByText(/^Managed by npub1/)).toBeVisible();
-  await waitFor(() =>
-    expect(profiles.ensure).toHaveBeenCalledWith([authority], "background"),
-  );
-  directory = new Map([[authority, { name: "Roster Desk" }]]);
-  rerender(
-    view({ ...publicStream, membershipAuthority: authority, name: "Beta" }),
-  );
-  expect(screen.getByText("Managed by Roster Desk")).toBeVisible();
+  // The profile lands without the parent rendering again.
+  expect(await screen.findByText("Managed by Roster Desk")).toBeVisible();
   expect(screen.getByText(abbreviatedPublicKey(authority) ?? "")).toBeVisible();
 });
 
