@@ -600,11 +600,16 @@ function MembershipAuthorityRow({
   return (
     <PreferenceRow
       title="Membership"
-      subtitle={name ? key : undefined}
-      trailing={
-        <span className={styles.settingsRowValue}>
+      subtitle={
+        <>
           <span>Managed by {name || key}</span>
-        </span>
+          {name && (
+            <>
+              {" · "}
+              <span>{key}</span>
+            </>
+          )}
+        </>
       }
     />
   );
