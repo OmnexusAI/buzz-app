@@ -107,8 +107,12 @@ export type StaleGroupMention = Readonly<{
 /** Why a queued message was refused because a group it mentions was
  * renamed, stopped being mentionable or now shares its handle. Retrying can
  * only be refused again: the sender has to pick the group again. */
-export const GROUP_CHANGED =
-  "A group it mentions has changed. Send it again from the composer and pick the group there.";
+export const GROUP_CHANGED = "A group it mentions has changed.";
+/** Why a queued message was refused because the group chips kept with it are
+ * missing or don't match its `g` tags, as after a round trip through a build
+ * without them. The group may be unchanged; every Retry is refused the same
+ * way. */
+export const GROUP_UNVERIFIED = "We couldn’t verify its saved group mention.";
 
 /** What a queued message's row keeps as the reason a check before publish
  * refused it. A group that changed becomes `GROUP_CHANGED`, since the row has

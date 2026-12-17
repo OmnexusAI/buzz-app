@@ -1,5 +1,5 @@
 import type { ChannelMessage } from "../relay/contracts";
-import { GROUP_CHANGED } from "../relay/group-mentions";
+import { GROUP_CHANGED, GROUP_UNVERIFIED } from "../relay/group-mentions";
 import { OLD_EVENT_NOT_FOUND } from "../relay/outbox";
 
 export const DELIVERY_GRACE_MS = 10_000;
@@ -16,7 +16,13 @@ export function deliveryFeedback(
   )
     return undefined;
   if (tooOldToRetry(row)) return TOO_OLD_TO_RETRY;
-  if (groupChanged(row)) return `Couldn’t send this message. ${GROUP_CHANGED}`;
+  const group = groupRefusal(row);
+  // An unknown delivery may have reached the relay: sending it again from
+  // the composer could post it twice, so the sender checks first.
+  if (group)
+    return row.delivery === "failed"
+      ? `Couldn’t send this message. ${group} Send it again from the composer and pick the group there.`
+      : `Delivery not yet confirmed, and it can’t be retried: ${group.charAt(0).toLowerCase()}${group.slice(1)} Check the conversation before you send it again.`;
   if (row.delivery === "failed") return "Couldn’t send this message.";
   return row.deliveryError
     ? `Delivery not yet confirmed. ${row.deliveryError}`
@@ -36,12 +42,14 @@ export function tooOldToRetry(
   return row.deliveryError?.includes(OLD_EVENT_NOT_FOUND) ?? false;
 }
 
-/** The message was refused because a group it mentions changed, so every
- * later Retry is refused the same way. A failed read of the groups is left
- * retryable. */
-export function groupChanged(
+/** The reason a group check refused this message, when every later Retry
+ * is refused the same way: a group it mentions changed, or its saved group
+ * mention can't be verified. A failed read of the groups is left retryable. */
+export function groupRefusal(
   row: Pick<ChannelMessage, "delivery" | "deliveryError">,
 ) {
-  if (row.delivery !== "failed" && row.delivery !== "unknown") return false;
-  return row.deliveryError?.includes(GROUP_CHANGED) ?? false;
+  if (row.delivery !== "failed" && row.delivery !== "unknown") return undefined;
+  return [GROUP_CHANGED, GROUP_UNVERIFIED].find((reason) =>
+    row.deliveryError?.includes(reason),
+  );
 }

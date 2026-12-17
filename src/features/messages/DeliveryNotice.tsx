@@ -5,7 +5,7 @@ import type { ChannelMessage } from "../relay/contracts";
 import {
   DELIVERY_GRACE_MS,
   deliveryFeedback,
-  groupChanged,
+  groupRefusal,
   tooOldToRetry,
 } from "./delivery";
 import styles from "./Messages.module.css";
@@ -39,7 +39,7 @@ export function DeliveryNotice({
   const canRetry =
     !refused &&
     !tooOldToRetry(row) &&
-    !groupChanged(row) &&
+    !groupRefusal(row) &&
     (row.delivery === "failed" || row.delivery === "unknown") &&
     retry;
   return (

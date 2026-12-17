@@ -2,7 +2,7 @@ import {
   checkGroupMentions,
   checkRecipientLimit,
   createGroupMentions,
-  GROUP_CHANGED,
+  GROUP_UNVERIFIED,
   GroupMentionError,
   queuedRefusal,
 } from "./group-mentions";
@@ -2597,7 +2597,7 @@ export function createRelaySession(
     )
       // Every Retry would be refused the same way, so its row says to pick
       // the groups again instead of offering one.
-      throw new GroupMentionError(GROUP_CHANGED);
+      throw new GroupMentionError(GROUP_UNVERIFIED);
     const read = channels.queries.readGroupMentions;
     if (!read) throw new Error("Group mentions aren't available here");
     const found = await read(ids, {
