@@ -4,7 +4,9 @@ import type { RelayEvent } from "./events";
 import {
   createGroupMentions,
   GROUP_DIRECTORY_FRESH_MS,
+  GROUP_CHANGED,
   GroupMentionError,
+  queuedRefusal,
   unambiguousGroups,
   verifyGroupMentions,
 } from "./group-mentions";
@@ -216,4 +218,22 @@ it("names every group that is no longer mentionable or now shares its handle, an
     checked(new Error("offline"))([{ id: "a", handle: "design" }]),
   );
   expect(unread?.stale).toEqual([]);
+});
+
+it("keeps a queued message's reason: a changed group can only be picked again, a failed read keeps its words", async () => {
+  const chip = [{ id: "a", handle: "design" }];
+  const members = [roster("a", [member(1)])];
+  const reason = (found: GroupMentionReads | Error) =>
+    checked(found)(chip).then(() => undefined, queuedRefusal);
+  for (const found of [
+    { metadata: [metadata("a", "crit")], rosters: members },
+    {
+      metadata: [metadata("a", "design"), metadata("b", "design")],
+      rosters: members,
+    },
+  ])
+    await expect(reason(found)).resolves.toBe(GROUP_CHANGED);
+  await expect(reason(new Error("offline"))).resolves.toBe(
+    "Couldn't check the groups you mentioned. Your draft is kept; try again.",
+  );
 });

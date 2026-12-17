@@ -1,4 +1,5 @@
 import type { ChannelMessage } from "../relay/contracts";
+import { GROUP_CHANGED } from "../relay/group-mentions";
 import { OLD_EVENT_NOT_FOUND } from "../relay/outbox";
 
 export const DELIVERY_GRACE_MS = 10_000;
@@ -15,6 +16,7 @@ export function deliveryFeedback(
   )
     return undefined;
   if (tooOldToRetry(row)) return TOO_OLD_TO_RETRY;
+  if (groupChanged(row)) return `Couldn’t send this message. ${GROUP_CHANGED}`;
   if (row.delivery === "failed") return "Couldn’t send this message.";
   return row.deliveryError
     ? `Delivery not yet confirmed. ${row.deliveryError}`
@@ -32,4 +34,14 @@ export function tooOldToRetry(
 ) {
   if (row.delivery !== "failed" && row.delivery !== "unknown") return false;
   return row.deliveryError?.includes(OLD_EVENT_NOT_FOUND) ?? false;
+}
+
+/** The message was refused because a group it mentions changed, so every
+ * later Retry is refused the same way. A failed read of the groups is left
+ * retryable. */
+export function groupChanged(
+  row: Pick<ChannelMessage, "delivery" | "deliveryError">,
+) {
+  if (row.delivery !== "failed" && row.delivery !== "unknown") return false;
+  return row.deliveryError?.includes(GROUP_CHANGED) ?? false;
 }

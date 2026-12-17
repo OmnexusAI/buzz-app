@@ -104,6 +104,22 @@ export type StaleGroupMention = Readonly<{
   reason?: "shared";
 }>;
 
+/** Why a queued message was refused because a group it mentions was
+ * renamed, stopped being mentionable or now shares its handle. Retrying can
+ * only be refused again: the sender has to pick the group again. */
+export const GROUP_CHANGED =
+  "A group it mentions has changed. Send it again from the composer and pick the group there.";
+
+/** What a queued message's row keeps as the reason a check before publish
+ * refused it. A group that changed becomes `GROUP_CHANGED`, since the row has
+ * no chip to turn into text; any other refusal, such as a failed read, keeps
+ * its own words and its Retry. */
+export function queuedRefusal(error: unknown) {
+  if (error instanceof GroupMentionError && error.stale.length)
+    return GROUP_CHANGED;
+  return error instanceof Error ? error.message : undefined;
+}
+
 /** Group refusals a send shows as they are, keeping the draft. `stale` lists
  * the groups refused for no longer being mentionable, if that is why. */
 export class GroupMentionError extends Error {

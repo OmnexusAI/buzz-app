@@ -3,6 +3,7 @@ import {
   checkRecipientLimit,
   createGroupMentions,
   GroupMentionError,
+  queuedRefusal,
 } from "./group-mentions";
 import { threadReference } from "./thread-reference";
 import type { LocalAgentSource } from "../agents/local-activity";
@@ -2513,9 +2514,7 @@ export function createRelaySession(
       waits && error instanceof PublishDeferred
         ? error
         : new PublishRejected(
-            error instanceof Error
-              ? error.message
-              : "Mention rejected before dispatch",
+            queuedRefusal(error) ?? "Mention rejected before dispatch",
           );
     let verified: string | undefined;
     try {
