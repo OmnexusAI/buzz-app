@@ -315,6 +315,20 @@ const noAgents: readonly string[] = [];
 const cannotOpen = () => false;
 const SCHEDULE_WITH_CHIPS =
   "Messages with plugin chips can't be scheduled. Send it now, or remove the chips.";
+/** A plugin's items as they leave it: only each one's id and text, so a field
+ * it kept for itself is never signed or stored. Anything else fails the
+ * token's checks as before. */
+const outgoingItems = (items: unknown) =>
+  Array.isArray(items)
+    ? items.map((item) =>
+        item && typeof item === "object" && !Array.isArray(item)
+          ? {
+              id: (item as { id?: unknown }).id,
+              text: (item as { text?: unknown }).text,
+            }
+          : item,
+      )
+    : items;
 const hasPluginChip = (draft: Pick<MentionDraft, "document">) =>
   draftTokens(draft).some((token) => token.kind === "plugin");
 
@@ -5619,7 +5633,9 @@ function Composer({
         id: chip?.id,
         label: chip?.label,
         owner,
-        ...(chip?.items !== undefined ? { items: chip.items } : {}),
+        ...(chip?.items !== undefined
+          ? { items: outgoingItems(chip.items) }
+          : {}),
       });
       return !!token && input.current.insertChip(token);
     },
@@ -5630,7 +5646,9 @@ function Composer({
         id: chip?.id,
         label: chip?.label,
         owner,
-        ...(chip?.items !== undefined ? { items: chip.items } : {}),
+        ...(chip?.items !== undefined
+          ? { items: outgoingItems(chip.items) }
+          : {}),
       });
       return (
         !!token &&
