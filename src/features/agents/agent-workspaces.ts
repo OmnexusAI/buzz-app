@@ -2,8 +2,7 @@ import { prepareSoloMove } from "../channel-navigation/solo-navigation";
 import { channelIdentity } from "../relay/channel-labels";
 import { channelVisibility } from "../relay/channel-details-protocol";
 import { openMetadata, soloChannelMetadata } from "../relay/discovery";
-import type { RelayEvent } from "../relay/events";
-import { settledRosterSigner } from "./settled-roster-signer";
+import { acceptedRoster, heldRoster, lists } from "./accepted-roster";
 import type { RelaySession } from "../relay/session";
 import { validSidebarChannelId } from "../relay/sidebar-edits";
 import { workspaceSectionOrder } from "../relay/sidebar-preferences";
@@ -119,101 +118,36 @@ export function createAgentWorkspaces(
           check(signal);
           return events;
         },
-        binding.session.membershipAuthority === true,
-        // NIP-MA: only the signer the viewer's chain settled on.
-        async (channel, found, read) => {
-          const signer = await settledRosterSigner(
-            binding.session,
-            channel,
-            found,
-            signal,
-            read,
-          );
-          check(signal);
-          return signer;
+        {
+          held: (channel) => heldRoster(binding.session.channels, channel),
+          fence: () => check(signal),
+          settled: async (channel) => {
+            const { roster } = await acceptedRoster(
+              binding.session,
+              channel,
+              signal,
+            );
+            check(signal);
+            return roster;
+          },
         },
-        // The owner's membership, as discovery holds it once settled.
-        binding.session.membershipAuthority === true
-          ? (channel, key) =>
-              binding.session.channels
-                ?.get?.(channel)
-                ?.members?.includes(key) ?? false
-          : undefined,
+        binding.session.membershipAuthority === true,
       );
     };
     const known = async (workspace: string, signal: AbortSignal) => {
       if (!(await list(signal)).some(({ id }) => id === workspace))
         throw new Error("No such workspace; use workspace_list");
     };
-    /** Relay-owned metadata and roster of `id`, read as the owner. */
+    /** Relay-owned metadata of `id`, and who is a member by the roster the
+     * viewer's discovery accepted from a read of it. */
     const conversation = async (id: string, signal: AbortSignal) => {
-      const author = binding.session.relayAuthor ?? "";
-      const events = await binding.session.snapshotRead?.(
-        [
-          {
-            kinds: [39000, 39002],
-            authors: [author],
-            "#d": [id],
-            limit: 2,
-            consistency: "strong",
-          },
-        ],
-        { signal },
-      );
-      check(signal);
-      const find = (
-        found: readonly RelayEvent[] | undefined,
-        kind: number,
-        signer: string,
-      ) =>
-        found?.find(
-          (event) =>
-            event.kind === kind &&
-            event.pubkey === signer &&
-            event.tags.some(([key, value]) => key === "d" && value === id),
-        );
-      const metadata = find(events, 39000, author);
-      // NIP-MA: the channel's membership authority signs its roster, if any,
-      // once the viewer's chain has settled on it.
-      const signer = await settledRosterSigner(
+      const { metadata, roster } = await acceptedRoster(
         binding.session,
         id,
-        metadata,
         signal,
       );
-      const roster =
-        signer === author
-          ? find(events, 39002, author)
-          : find(
-              await binding.session.snapshotRead?.(
-                [
-                  {
-                    kinds: [39002],
-                    authors: [signer],
-                    "#d": [id],
-                    limit: 1,
-                    consistency: "strong",
-                  },
-                ],
-                { signal },
-              ),
-              39002,
-              signer,
-            );
       check(signal);
-      // NIP-MA: who is a member is what the viewer's discovery took from the
-      // response (settled above), not the raw list: one it refused, or none held,
-      // lists nobody.
-      const held =
-        binding.session.membershipAuthority === true
-          ? (binding.session.channels?.get?.(id)?.members ?? [])
-          : undefined;
-      const member = (key: string) =>
-        held
-          ? held.includes(key)
-          : !!roster?.tags.some(
-              ([name, value]) => name === "p" && value === key,
-            );
+      const member = (key: string) => lists(roster, key);
       return {
         metadata,
         roster,

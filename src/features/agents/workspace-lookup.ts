@@ -5,7 +5,7 @@ import {
   openMetadata,
   soloChannelMetadata,
 } from "../relay/discovery";
-import { type RelayEvent, hasTag, tag } from "../relay/events";
+import { type RelayEvent, hasTag, newer, tag } from "../relay/events";
 import { rosterSigner } from "../relay/membership-authority";
 import { scanRelayEvents } from "../relay/scan-events";
 import type { SidebarGroups } from "../relay/sidebar-preferences";
@@ -23,29 +23,35 @@ export type WorkspaceInventory = Readonly<{
   }>[];
 }>;
 
-/** The signed-in host joins its filing to metadata read under the agent key. */
+/** What the viewer's discovery says about a channel's roster. */
+export type Rosters = Readonly<{
+  /** The list that counts now, from local evidence alone: it never reads.
+   * `undefined` is unconfirmed (not settled, or none held), never a "no". */
+  held(channel: string): RelayEvent | undefined;
+  /** The list that counts now for one channel, reading to settle it. Resolves
+   * `undefined` when the viewer's relay shows nothing of the channel; rejects
+   * when it can't be confirmed. */
+  settled(channel: string): Promise<RelayEvent | undefined>;
+  /** Throws the listing's own error once it is cancelled or its community
+   * binding has changed. A listing that passes survives a failed roster
+   * read. Absent, none can. */
+  fence?(): void;
+}>;
+
+/** The signed-in host joins its filing to metadata read under the agent key.
+ * Membership is never read from a list found here: the viewer's discovery
+ * decides it (`rosters`), the agent and the owner each judged against the same
+ * accepted list. */
 export function workspaceLookups(
   filing: Pick<SidebarGroups, "sections" | "assignments">,
   agent: string,
   owner: string,
   authority: string,
   read: (filters: readonly object[]) => Promise<readonly RelayEvent[]>,
-  /** The relay supports NIP-MA: a channel whose metadata names a membership
-   * authority has its kind:39002 signed by that authority. */
+  rosters: Rosters,
+  /** The relay supports NIP-MA. Without it the relay signs every list, so its
+   * own list is the only authority there is. */
   membershipAuthority = false,
-  /** The roster signer of a channel the viewer's session has settled on
-   * (NIP-MA), which rejects while the channel's authority is changing. Without
-   * it the metadata names the signer. */
-  settledSigner?: (
-    channel: string,
-    metadata: RelayEvent,
-    /** Whether it may read to settle the channel. */
-    read: boolean,
-  ) => Promise<string>,
-  /** Whether the viewer's discovery holds `key` as a member of `channel`,
-   * where a channel can have an authority: membership is what it took, once
-   * the channel is settled, not what a raw list says. */
-  listed?: (channel: string, key: string) => boolean,
 ) {
   const query = async (
     filters: readonly object[],
@@ -58,25 +64,16 @@ export function workspaceLookups(
         consistency: "strong",
       })),
     );
-  const signer = (metadata: RelayEvent | undefined) =>
-    rosterSigner(metadata, authority, membershipAuthority);
-  const settled = (channel: string, metadata: RelayEvent, read: boolean) =>
-    membershipAuthority && settledSigner
-      ? settledSigner(channel, metadata, read)
-      : Promise.resolve(signer(metadata));
   const workspace = (id: string | undefined): WorkspaceSummary | undefined => {
     const section = filing.sections.find((section) => section.id === id);
     return section && { id: section.id, name: section.name };
   };
-  const isMember = (event: RelayEvent, signedBy: string) =>
-    event.pubkey === signedBy &&
-    event.kind === 39002 &&
-    hasTag(event, "p", agent);
-
-  const ownerListed = (channel: string, roster: RelayEvent) =>
-    listed ? listed(channel, owner) : hasTag(roster, "p", owner);
   const regional = (event: RelayEvent) =>
     regionLabels(channelIdentity(event).labels).length > 0;
+  const unlisted = (event: RelayEvent) =>
+    event.tags.some(([key]) => key === "unlisted");
+  const both = (roster: RelayEvent) =>
+    hasTag(roster, "p", agent) && hasTag(roster, "p", owner);
 
   return {
     async conversations(
@@ -88,16 +85,21 @@ export function workspaceLookups(
       // Query ordinary agent discovery. A relay request naming the filed IDs
       // would disclose which conversations the owner grouped together.
       const candidates = new Map<string, RelayEvent>();
-      // Every channel's roster signer, filed here or not: naming only this
-      // workspace's authorities would disclose its filing too.
-      const signers = new Set([authority]);
+      // Every visible channel's keys, filed here or not: naming only this
+      // workspace's would disclose its filing too.
+      const visible: { channel: string; signer: string }[] = [];
       const metadataComplete = await scanRelayEvents(
         query,
+
         { kinds: [39000] },
+
         (event) => {
           const channel = tag(event, "d");
-          if (event.pubkey === authority && event.kind === 39000)
-            signers.add(signer(event));
+          if (event.pubkey === authority && event.kind === 39000 && channel)
+            visible.push({
+              channel,
+              signer: rosterSigner(event, authority, membershipAuthority),
+            });
           if (
             event.pubkey === authority &&
             event.kind === 39000 &&
@@ -109,47 +111,103 @@ export function workspaceLookups(
           return true;
         },
       );
-      // A filed channel the viewer's session hasn't settled can't be
-      // confirmed now: it is left out, and the listing says it is incomplete.
-      // This never reads to settle one, since a read by id would name the
-      // channels filed in this workspace to the relay.
-      const rosterSigners = new Map<string, string>();
-      let confirmed = true;
-      for (const [channel, event] of [...candidates]) {
-        try {
-          const settledBy = await settled(channel, event, false);
-          rosterSigners.set(channel, settledBy);
-          signers.add(settledBy);
-        } catch {
-          candidates.delete(channel);
-          confirmed = false;
-        }
+      // The relay, each visible channel's named authority, and whoever signed
+      // the list the viewer holds for it (a retained handoff's outgoing
+      // authority), so each list that could be the held one is asked for.
+      const signers = new Set([authority]);
+      for (const { channel, signer } of visible) {
+        signers.add(signer);
+        const held = rosters.held(channel);
+        if (held) signers.add(held.pubkey);
       }
-      const members = new Map<string, RelayEvent>();
-      const membershipsComplete = await scanRelayEvents(
-        (filters) => query(filters, [...signers]),
-        { kinds: [39002], "#p": [agent] },
-        (event) => {
-          const channel = tag(event, "d");
-          const signedBy = channel && rosterSigners.get(channel);
-          if (
-            channel &&
-            signedBy &&
-            isMember(event, signedBy) &&
-            !members.has(channel)
-          )
-            members.set(channel, event);
-          return true;
-        },
-      );
+      // The agent's own view of the lists that name it: one broad scan by the
+      // agent's key, which names no filed channel and runs for every listing.
+      // A list the viewer's discovery holds counts only if this scan returned
+      // that very list.
+      let agentLists: Promise<Map<string, Map<string, RelayEvent>>> | undefined;
+      let agentListsComplete = true;
+      const listsNamingAgent = () =>
+        (agentLists ??= (async () => {
+          const found = new Map<string, Map<string, RelayEvent>>();
+          try {
+            agentListsComplete = await scanRelayEvents(
+              (filters) => query(filters, [...signers]),
+
+              { kinds: [39002], "#p": [agent] },
+
+              (event) => {
+                const channel = tag(event, "d");
+                if (
+                  channel &&
+                  event.kind === 39002 &&
+                  signers.has(event.pubkey) &&
+                  hasTag(event, "p", agent)
+                ) {
+                  // An author's newest list for the channel is the one it
+                  // stands by.
+                  const byAuthor = found.get(channel) ?? new Map();
+                  found.set(channel, byAuthor);
+                  byAuthor.set(
+                    event.pubkey,
+                    newer(byAuthor.get(event.pubkey), event),
+                  );
+                }
+                return true;
+              },
+            );
+          } catch (error) {
+            // A failed read is incomplete coverage, not a reason to lose what
+            // the metadata scan settled: nothing the scan found counts, so
+            // every entry that needs a roster is deferred. Cancellation and a
+            // lost community binding still throw.
+            if (!rosters.fence) throw error;
+            rosters.fence();
+            found.clear();
+            agentListsComplete = false;
+          }
+          return found;
+        })());
+      // Scanned whether or not a filed channel needs it, so what the relay is
+      // asked never depends on how channels are filed.
+      await listsNamingAgent();
       const conversations = [];
+      // A filed channel whose list the viewer's discovery doesn't hold as
+      // current can't be confirmed now: it is left out, and the listing says
+      // it is incomplete. This never reads to settle one, since a read by id
+      // would name the channels filed in this workspace to the relay.
+      let confirmed = true;
       for (const [channel, event] of candidates) {
         if (regional(event)) continue;
         const open = openMetadata(event);
-        const roster = members.get(channel);
-        if (!open && (!roster || !ownerListed(channel, roster))) continue;
-        const listed = open && !event.tags.some(([key]) => key === "unlisted");
-        if (!listed && !members.has(channel)) continue;
+        // An open channel that isn't unlisted is listed without a roster;
+        // any other needs the agent (and, if private, the owner) on one.
+        if (open && !membershipAuthority && unlisted(event)) {
+          // Off NIP-MA the relay's list is the only authority, and this owner
+          // may never have joined: the agent's own list is the evidence.
+          if (!(await listsNamingAgent()).has(channel)) continue;
+        } else if (!open || unlisted(event)) {
+          // Listed only by the current list: the agent's scan returned the
+          // exact list the viewer's discovery holds, and no list from any
+          // author the scan asked supersedes it. Anything else (another,
+          // newer or no list, or a successor `#p` could hide) is deferred.
+          const seen = [
+            ...((await listsNamingAgent()).get(channel)?.values() ?? []),
+          ];
+          // Decided from the list held now, after the scan: discovery may have
+          // taken a newer one while it was in flight.
+          const roster = rosters.held(channel);
+          if (
+            !roster ||
+            !seen.some((list) => list.id === roster.id) ||
+            seen.some(
+              (list) => list.id !== roster.id && newer(roster, list) === list,
+            )
+          ) {
+            confirmed = false;
+            continue;
+          }
+          if (!hasTag(roster, "p", agent) || (!open && !both(roster))) continue;
+        }
         const archived = event.tags.some(([key]) => key === "archived");
         if (archived && !includeArchived) continue;
         conversations.push({
@@ -165,39 +223,27 @@ export function workspaceLookups(
       return {
         workspace: selected,
         conversations,
-        complete: confirmed && metadataComplete && membershipsComplete,
+        complete: confirmed && metadataComplete && agentListsComplete,
       };
     },
     async locate(channel: string): Promise<WorkspaceSummary | null> {
       // This ID comes from the caller. Run the same read for filed and unfiled
       // IDs so the request itself does not disclose whether a filing exists.
       const events = await query([
-        { kinds: [39000, 39002], "#d": [channel], limit: 2 },
+        { kinds: [39000], "#d": [channel], limit: 1 },
       ]);
-      const matching = events.filter(
-        (event) => event.pubkey === authority && tag(event, "d") === channel,
+      const metadata = events.find(
+        (event) =>
+          event.kind === 39000 &&
+          event.pubkey === authority &&
+          tag(event, "d") === channel,
       );
-      const metadata = matching.find((event) => event.kind === 39000);
       if (!metadata || regional(metadata)) return null;
-      // Settled on first: a channel whose authority is changing has none yet.
-      const signedBy = await settled(channel, metadata, true);
-      // An authority's roster needs its own read, once the metadata names it.
-      const rosters =
-        signedBy === authority
-          ? matching
-          : (
-              await query(
-                [{ kinds: [39002], "#d": [channel], limit: 1 }],
-                [signedBy],
-              )
-            ).filter((event) => tag(event, "d") === channel);
-      if (
-        !openMetadata(metadata) &&
-        !rosters.some(
-          (event) => isMember(event, signedBy) && ownerListed(channel, event),
-        )
-      )
-        return null;
+      if (!openMetadata(metadata)) {
+        // One channel: it may read to settle, and rejects when it can't.
+        const roster = await rosters.settled(channel);
+        if (!roster || !both(roster)) return null;
+      }
       return workspace(filing.assignments[channel]) ?? null;
     },
   };

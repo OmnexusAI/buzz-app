@@ -5471,6 +5471,38 @@ it("reports an unapplied membership change as requested where an authority decid
   }
 });
 
+it("keeps the reason a join or leave readback failed instead of reporting it requested", async () => {
+  const authority = "a".repeat(64);
+  const { client } = fake([
+    event({
+      kind: 39000,
+      tags: [
+        ["d", room],
+        ["name", "plans"],
+        ["membership_authority", authority],
+      ],
+    }),
+  ]);
+  // The roster read times out; the channel's metadata still names an authority.
+  const read = vi.mocked(client.query).getMockImplementation();
+  vi.mocked(client.query).mockImplementation(async (filters) => {
+    if (
+      filters.some((filter) =>
+        (filter.kinds as number[] | undefined)?.includes(39002),
+      )
+    )
+      throw new Error("read timed out");
+    return (await read?.(filters)) ?? [];
+  });
+  for (const action of ["channel_join", "channel_leave"]) {
+    const result = await callTool(client, { channel: room }, action, {});
+    expect(result).toContain(
+      "its state could not be read back: read timed out",
+    );
+    expect(result).not.toContain("requested");
+  }
+});
+
 it("adds members with a role and removes others, reporting each", async () => {
   const { client, published } = relay({ [nested]: "restricted: not an admin" });
   const added = await callTool(client, { channel: room }, "member_add", {

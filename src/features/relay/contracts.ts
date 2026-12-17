@@ -466,9 +466,21 @@ export interface ChannelQueries {
         status: "settled" | "transition" | "unknown";
       }>
     | undefined;
+  /** An agent's lookup of these channels begins: each the viewer doesn't know
+   * becomes known for agents alone, before any read of it, so what discovery
+   * then takes is not admitted as the viewer's traffic. Rejects, marking
+   * nothing, until the channel list is ready (as `resolve` with
+   * `viewerLookup: false` does). */
+  beginAgentLookup?(channelIds: readonly string[]): void;
   /** Applies signed channel metadata and rosters a read returned, as a scan
    * does, so a decision then reads what discovery took. */
-  acceptDiscovery?(events: readonly RelayEvent[]): void;
+  acceptDiscovery?(
+    events: readonly RelayEvent[],
+    /** `viewerLookup: false`: an agent's lookup, as for `resolve`. A channel
+     * the session did not know is learned for agents alone, so it is not
+     * admitted as the viewer's traffic. */
+    options?: Pick<ChannelReadOptions, "viewerLookup">,
+  ): void;
   /** The roster discovery holds for a channel: the newest it took, whoever
    * signed it. What a decision reads after a response was applied. */
   appliedRoster?(channelId: string): RelayEvent | undefined;

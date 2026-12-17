@@ -2,6 +2,7 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import { createRelaySession } from "./session";
 import type { RelayEvent } from "./events";
 import type { LiveCallbacks } from "./live";
+import { acceptedRoster } from "../agents/accepted-roster";
 import { flush, keypair, scriptedTransport, signed } from "./testing";
 
 const viewer = keypair(),
@@ -14,13 +15,14 @@ afterEach(() => {
 const OPEN = "33333333-3333-4333-8333-333333333333";
 const CLOSED = "44444444-4444-4444-8444-444444444444";
 
-function harness() {
+function harness(membershipAuthority = false) {
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   const update =
     vi.fn<(ids: readonly string[], joined?: readonly string[]) => void>();
   let live!: LiveCallbacks;
   const owner = createRelaySession({
     ...wire.transport,
+    ...(membershipAuthority ? { membershipAuthority: true as const } : {}),
     scope: "https://one.example",
     subscribe(callbacks) {
       live = callbacks;
@@ -1537,3 +1539,95 @@ it("keeps an attended preview that newer metadata or a membership reaches while 
     h.owner.dispose();
   }
 }, 15_000); // This case signs and applies 1,000 relay events.
+
+it("keeps a channel an agent's roster lookup taught discovery out of the viewer's traffic", async () => {
+  const h = harness();
+  await h.discover();
+  expect(h.owner.session.channels.get?.(OPEN)).toBeUndefined();
+  const accepting = acceptedRoster(
+    h.owner.session,
+    OPEN,
+    new AbortController().signal,
+  );
+  await vi.waitFor(() =>
+    expect(h.wire.pending.some((entry) => asks(entry.filters, OPEN))).toBe(
+      true,
+    ),
+  );
+  h.wire.pending
+    .splice(
+      h.wire.pending.findIndex((entry) => asks(entry.filters, OPEN)),
+      1,
+    )[0]
+    ?.respond(channel(OPEN, "public") as RelayEvent[]);
+  const { roster } = await accepting;
+  // Discovery took the channel, and its list is the answer...
+  expect(roster?.tags).toContainEqual(["p", other.pubkey]);
+  expect(h.owner.session.channels.get?.(OPEN)).toBeDefined();
+  // ...but it was an agent's lookup: its events aren't ordinary traffic.
+  h.owner.session.attend([OPEN]);
+  expect(h.owner.session.unattended(OPEN, false)).toBe(false);
+});
+
+it("marks a channel an agent asked about before any read, so a later follow that discovers it keeps it out of the viewer's traffic", async () => {
+  const h = harness(true);
+  await h.discover();
+  const accepting = acceptedRoster(
+    h.owner.session,
+    OPEN,
+    new AbortController().signal,
+  );
+  await vi.waitFor(() =>
+    expect(h.wire.pending.some((entry) => asks(entry.filters, OPEN))).toBe(
+      true,
+    ),
+  );
+  // The writer read returns nothing: not theirs to see, and discovery learned
+  // nothing from it.
+  h.wire.pending
+    .splice(
+      h.wire.pending.findIndex((entry) => asks(entry.filters, OPEN)),
+      1,
+    )[0]
+    ?.respond([]);
+  await expect(accepting).resolves.toEqual({
+    metadata: undefined,
+    roster: undefined,
+  });
+  expect(h.owner.session.channels.get?.(OPEN)).toBeUndefined();
+  // A later strong follow finds the channel.
+  const settling = h.owner.session.channels.settleMembership?.([OPEN], {
+    consistency: "strong",
+  });
+  for (let round = 0; round < 6; round++) {
+    await flush();
+    for (const entry of h.wire.pending.splice(0))
+      entry.respond(
+        asks(entry.filters, OPEN)
+          ? (channel(OPEN, "public") as RelayEvent[])
+          : [],
+      );
+  }
+  await settling;
+  expect(h.owner.session.channels.get?.(OPEN)).toBeDefined();
+  h.owner.session.attend([OPEN]);
+  expect(h.owner.session.unattended(OPEN, false)).toBe(false);
+});
+
+it("refuses an agent's roster lookup until discovery is ready, marking and reading nothing", async () => {
+  const h = harness();
+  h.connect();
+  await vi.waitFor(() => expect(h.wire.pending).toHaveLength(1));
+  expect(h.owner.session.channels.list().status).not.toBe("ready");
+  await expect(
+    acceptedRoster(h.owner.session, OPEN, new AbortController().signal),
+  ).rejects.toThrow(/not discovered/i);
+  expect(h.wire.pending.some((entry) => asks(entry.filters, OPEN))).toBe(false);
+  // Discovery then finds the channel as the viewer's own: it isn't agents-only.
+  h.wire.next().respond(channel(OPEN, "public") as RelayEvent[]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.channels.list().status).toBe("ready"),
+  );
+  h.owner.session.attend([OPEN]);
+  expect(h.owner.session.unattended(OPEN, false)).toBe(true);
+});
