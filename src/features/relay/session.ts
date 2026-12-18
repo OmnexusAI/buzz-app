@@ -1997,7 +1997,11 @@ export function createRelaySession(
   // Events the relay's mentions-of-me read returned for a group the viewer
   // is in: they mention the viewer by construction. Bounded, oldest first out.
   const relayGroupMentions = new Set<string>();
-  let mentionsReadAt = Date.now();
+  // The next NIP-LM safety-net read: each period is jittered by ±20%, so a
+  // fleet that reconnected together doesn't read together.
+  const mentionsPeriod = () =>
+    MENTIONS_SAFETY_NET_INTERVAL * (0.8 + Math.random() * 0.4);
+  let mentionsDueAt = Date.now() + mentionsPeriod();
   const groupMentionMarks = transport?.mentionReaderGroups
     ? Object.freeze({
         mark(ids: readonly string[]) {
@@ -6098,14 +6102,11 @@ export function createRelaySession(
         repairUnread();
       // NIP-LM: live mentions can be dropped silently, so their history is
       // read again on a fixed period as a safety net.
-      if (
-        groupMentionMarks &&
-        Date.now() - mentionsReadAt >= MENTIONS_SAFETY_NET_INTERVAL
-      ) {
-        mentionsReadAt = Date.now();
-        // The bounded mentions read itself, whether or not Activity was ever
-        // opened; reactions stay with actual reconnects.
-        void inboxFeed.refresh();
+      if (groupMentionMarks && Date.now() >= mentionsDueAt) {
+        mentionsDueAt = Date.now() + mentionsPeriod();
+        // The mentions-of-me read itself, whether or not Activity was ever
+        // opened; `#p` history, overlays and reactions stay with Inbox.
+        void inboxFeed.readMentions();
       }
     },
     denied(channelId, reason) {

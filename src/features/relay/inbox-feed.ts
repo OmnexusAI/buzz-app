@@ -159,6 +159,31 @@ export function createInboxFeed({
       // Authorized responses can have short pages. Only empty ends the walk.
     }
   }
+  /** The relay's mentions-of-me read with its group opt-in, marking the
+   * group mentions it returns before unread classifies them. */
+  function mentionsOfMe(
+    signal: AbortSignal,
+    prepare: (events: readonly RelayEvent[]) => void = () => {},
+  ) {
+    return addressedRead(
+      {
+        kinds: mentionKinds,
+        "#p": [viewer],
+        "#t": MENTIONS_OF_ME,
+        since: Math.floor(Date.now() / 1000) - GROUP_MENTIONS_WINDOW_SECONDS,
+        limit: 50,
+      },
+      signal,
+      (events) => {
+        groupMentions?.mark(
+          events.flatMap((event) =>
+            event.tags.some(([name]) => name === "g") ? [event.id] : [],
+          ),
+        );
+        prepare(events);
+      },
+    );
+  }
   async function refresh() {
     if (closed) return;
     if (work) return work;
@@ -194,27 +219,7 @@ export function createInboxFeed({
         // event it returns mentions them. Like `#p`, only channels the
         // viewer has joined are admitted (see admitted).
         if (groupMentions && !(closed || generation !== epoch))
-          mentions.push(
-            ...(await addressedRead(
-              {
-                kinds: mentionKinds,
-                "#p": [viewer],
-                "#t": MENTIONS_OF_ME,
-                since:
-                  Math.floor(Date.now() / 1000) - GROUP_MENTIONS_WINDOW_SECONDS,
-                limit: 50,
-              },
-              owned.signal,
-              (events) => {
-                groupMentions.mark(
-                  events.flatMap((event) =>
-                    event.tags.some(([name]) => name === "g") ? [event.id] : [],
-                  ),
-                );
-                pending(events);
-              },
-            )),
-          );
+          mentions.push(...(await mentionsOfMe(owned.signal, pending)));
         if (closed || generation !== epoch) return;
         // Retry older failed targets even when newer addressed rows pushed them
         // beyond the latest page; never clear an unchecked exact ID.
@@ -285,6 +290,19 @@ export function createInboxFeed({
     ensure: () =>
       work ?? (snapshot.status === "idle" ? refresh() : Promise.resolve()),
     refresh,
+    /** NIP-LM's periodic safety net: the mentions-of-me read alone, which
+     * feeds unread and alerts; `#p` history and overlays stay with Inbox. */
+    async readMentions() {
+      if (closed || !groupMentions) return;
+      const owned = new AbortController();
+      const generation = epoch;
+      try {
+        await mentionsOfMe(owned.signal);
+      } catch {
+        // The next period reads again.
+      }
+      if (generation !== epoch) owned.abort();
+    },
     stale() {
       reactions.stale();
       epoch++;

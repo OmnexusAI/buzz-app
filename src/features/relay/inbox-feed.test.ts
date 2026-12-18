@@ -183,13 +183,29 @@ it("reads mentions on the recovery tick as NIP-LM's safety net, with Activity ne
     const h = setup(false, true);
     h.admit([h.viewer.pubkey, h.alice.pubkey]);
     expect(h.calls).toEqual([]);
-    vi.setSystemTime(Date.now() + MENTIONS_SAFETY_NET_INTERVAL);
+    // Not before the jittered period (at least 80% of the interval).
+    vi.setSystemTime(Date.now() + MENTIONS_SAFETY_NET_INTERVAL * 0.79);
     h.live.recover?.();
-    const read = await take(h, 9);
-    read.resolve([]);
-    await vi.waitFor(() =>
-      expect(h.calls.some((call) => call.filters[0]?.["#t"])).toBe(true),
-    );
+    await flush();
+    const mentionReads = () =>
+      h.calls.filter((call) => call.filters[0]?.["#t"]);
+    expect(mentionReads()).toEqual([]);
+    const before = h.calls.length;
+    vi.setSystemTime(Date.now() + MENTIONS_SAFETY_NET_INTERVAL * 0.42);
+    h.live.recover?.();
+    // Only the mentions-of-me read: no `#p` history and no overlays.
+    await vi.waitFor(() => expect(mentionReads()).toHaveLength(1));
+    expect(
+      h.calls
+        .slice(before)
+        .some((call) => call.filters[0]?.["#p"] && !call.filters[0]?.["#t"]),
+    ).toBe(false);
+    expect(mentionReads()[0]?.filters).toEqual([
+      expect.objectContaining({
+        "#p": [h.viewer.pubkey],
+        "#t": ["buzz:mentions", "buzz:mentions-groups"],
+      }),
+    ]);
   } finally {
     vi.useRealTimers();
   }
