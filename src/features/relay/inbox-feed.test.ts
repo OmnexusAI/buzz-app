@@ -206,6 +206,18 @@ it("reads mentions on the recovery tick as NIP-LM's safety net, with Activity ne
         "#t": ["buzz:mentions", "buzz:mentions-groups"],
       }),
     ]);
+    // A group mention the live subscription dropped is recovered: counted,
+    // with no group roster known.
+    const dropped = message(h.alice, "room", "@team dropped", 25, [
+      ["g", "33333333-3333-4333-8333-333333333333"],
+    ]);
+    mentionReads()[0]?.pending.resolve([dropped]);
+    await vi.waitFor(() =>
+      expect(h.session.unread.attention("room", dropped.id)).toMatchObject({
+        mentioned: true,
+        viaGroup: true,
+      }),
+    );
   } finally {
     vi.useRealTimers();
   }
