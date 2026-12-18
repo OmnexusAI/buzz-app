@@ -120,6 +120,12 @@ it("reads mentions of the viewer's groups through the relay's mentions-of-me fil
   const team = "33333333-3333-4333-8333-333333333333";
   const grouped = message(h.alice, "room", "@team look", 20, [["g", team]]);
   const direct = addressed(h, "direct", 21);
+  // The channel's own read delivers it first, before any group is known.
+  h.live.receive([grouped]);
+  await flush();
+  expect(h.session.unread.attention("room", grouped.id)).not.toMatchObject({
+    mentioned: true,
+  });
   const first = h.session.inboxFeed.ensure();
   (await take(h, 9)).resolve([direct]);
   await vi.waitFor(() =>

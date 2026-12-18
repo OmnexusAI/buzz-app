@@ -5517,7 +5517,15 @@ export function createUnread({
     }
     return true;
   }
+  /** The relay's mentions-of-me read marked these events (`relayMentioned`):
+   * one already indexed as not mentioning the viewer is classified again. */
+  function relayMentionsMarked(ids: readonly string[]) {
+    if (closed || !ids.some((id) => events.has(id))) return;
+    indexed = false;
+    publish();
+  }
   return {
+    relayMentionsMarked,
     capability,
     /** Passive, no-fetch, no-refold local unread state for shadow comparison.
      * Shares `foldUnreadTarget()` with `compute()` (omitting `want()`), and
