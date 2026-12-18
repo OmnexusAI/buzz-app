@@ -301,6 +301,9 @@ if that desktop app is up and running.
   them, and a copied name that wasn't notified pastes back as `@.Name`.
   Copies from other apps that contain handles inside code, quotes or links may
   keep all handles literal. Use Paste as plain text to keep all pasted handles literal.
+  In a channel with a membership manager, adding someone can come back as
+  **Requested**: the request was sent and the channel's membership manager
+  decides. Your message is still sent.
 - **Pasted tables.** A table of up to 1,000 cells copied on its own from a web
   page, spreadsheet or chat app pastes as a Markdown table, keeping bold,
   italics, code and links. Its header cells are bold. Larger tables, and Paste

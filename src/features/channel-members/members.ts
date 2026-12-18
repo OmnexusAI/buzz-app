@@ -166,6 +166,13 @@ export type MemberAdditionIntent = {
   batchReceipt?: string | undefined;
 };
 
+/** What one batch did: who the roster then shows, and who a batch the relay
+ * stored for the membership authority named. Per call, never kept on an intent. */
+export type BatchResult = {
+  members: ReadonlySet<string>;
+  stored: ReadonlySet<string>;
+};
+
 /** Require the original batch's ownership before admitting a retry. */
 async function withMigrationBatch(
   outbox: Outbox,
@@ -230,7 +237,7 @@ export async function addChannelMember(
   soloParticipant = false,
 ) {
   try {
-    await withMemberMigration(
+    return await withMemberMigration(
       session.outbox,
       channelId,
       intent.migration,
@@ -260,7 +267,10 @@ async function addOneMember(
   receipts: LocalEvents | undefined = session.outbox,
   soloParticipant = false,
   sharedJournal?: RecoveryJournal,
-): Promise<void> {
+  // NIP-MA: "requested" when the relay stored this addition for the channel's
+  // membership authority to decide; nothing to confirm in the roster yet. The
+  // outcome is this call's, never kept on the intent.
+): Promise<"requested" | undefined> {
   if (!keyPattern.test(pubkey))
     throw new Error("Choose a valid person or agent.");
   const channel = () => channelOf(session, channelId);
@@ -362,21 +372,44 @@ async function addOneMember(
     throw new Error(
       "This member has an addition with a different migration source in Outbox. Retry it there or remove it once it shows Not sent.",
     );
-  const confirmAddition = async (id: string) => {
+  const confirmAddition = async (
+    id: string,
+  ): Promise<"requested" | undefined> => {
     intent.id = id;
     intent.dismissed = false;
     intent.confirmed = false;
     await waitForAddition(journal, id, signal);
-    check();
-    await session.channelWrites.refreshMembership(channelId);
-    check();
+    // The relay's `pending:` answer is the result: stored for the authority.
+    // No failure of the checks or the roster read below may hide it, and the
+    // local ack is cleanup. Only a verified roster showing the person turns it
+    // into a confirmed addition.
+    const stored = !!session.additionRequested?.(id);
+    let verified = true;
+    try {
+      check();
+      await session.channelWrites.refreshMembership(channelId);
+      check();
+    } catch (error) {
+      if (!stored) throw error;
+      verified = false;
+    }
+    if (stored && !(verified && channel()?.members?.includes(pubkey))) {
+      // The authority's list shows the person once applied. A receipt that
+      // stays is finished by the next Add, never published again.
+      await outbox.acknowledge(id).catch(() => {});
+      return "requested";
+    }
     if (!channel()?.members?.includes(pubkey))
       throw new Error(
         "Addition is not confirmed in the member list yet. Retry to check again.",
       );
-    await outbox.acknowledge(id);
+    // A stored reply's receipt is cleanup in this branch too: the roster shows
+    // the person, so a failed local ack is not a failed addition.
+    if (stored) await outbox.acknowledge(id).catch(() => {});
+    else await outbox.acknowledge(id);
     check();
     intent.confirmed = true;
+    return undefined;
   };
   if (pending?.guarded && !channel()?.members?.includes(pubkey))
     throw new Error(
@@ -632,7 +665,7 @@ export async function addChannelMembersAtOnce(
   soloParticipant = false,
   /** Receipts the single addition reads, including resolved ones. */
   receipts?: LocalEvents,
-): Promise<ReadonlySet<string>> {
+): Promise<BatchResult> {
   const { migration } = intents.values().next().value ?? {};
   return withMemberMigration(session.outbox, channelId, migration, (journal) =>
     addMemberBatch(
@@ -657,10 +690,12 @@ async function addMemberBatch(
   soloParticipant: boolean,
   receipts: LocalEvents | undefined,
   sharedJournal?: RecoveryJournal,
-): Promise<ReadonlySet<string>> {
+): Promise<BatchResult> {
   const confirmed = new Set<string>();
+  const stored = new Set<string>();
+  const result = (): BatchResult => ({ members: confirmed, stored });
   const outbox = session.outbox;
-  if (people.length < 2 || !outbox) return confirmed;
+  if (people.length < 2 || !outbox) return result();
   const { migration, batchReceipt } = intents.values().next().value ?? {};
   const allowed = () =>
     soloParticipant
@@ -680,7 +715,7 @@ async function addMemberBatch(
     await outbox.ready();
     return true;
   });
-  if (!loaded) return confirmed;
+  if (!loaded) return result();
   const singles = (
     sharedJournal ? await sharedJournal.read() : (receipts ?? outbox).snapshot()
   ).filter(
@@ -724,12 +759,12 @@ async function addMemberBatch(
       // can finish its exact Bot grant.
       !(soloParticipant && knownAgent(session, key)),
   );
-  if (eligible.length < 2) return confirmed;
+  if (eligible.length < 2) return result();
   const before = allowed()
     ? await attempt(() => session.channelWrites.refreshMembership(channelId))
     : undefined;
   signal.throwIfAborted();
-  if (!before || !allowed()) return confirmed;
+  if (!before || !allowed()) return result();
   const groups = new Map<string | undefined, string[]>();
   for (const key of eligible)
     if (!before.members?.includes(key)) {
@@ -894,13 +929,15 @@ async function addMemberBatch(
           sent = true;
           // For ordinary additions, a refusal or unknown result leaves the roster to decide.
           await attempt(() => waitForAddition(outbox, id, signal));
+          if (session.additionRequested?.(id))
+            for (const key of recipients) stored.add(key);
         }
     const after = sent
       ? await attempt(() => session.channelWrites.refreshMembership(channelId))
       : before;
     for (const key of eligible)
       if (after?.members?.includes(key)) confirmed.add(key);
-    return confirmed;
+    return result();
   } finally {
     await settleBatchAdditions(session, channelId);
   }

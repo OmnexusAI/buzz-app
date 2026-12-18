@@ -78,6 +78,8 @@ function setup(
   const invitationReads: import("../relay/events").ReadFilter[][] = [];
   let failSave = false;
   let failAcknowledgement = false;
+  /** The relay's OK message for writer publishes. */
+  let receipt: string | undefined;
   let roleGate: { entered(): void; held: Promise<void> } | undefined;
   const published: RelayEvent[] = [];
   const publish = vi.fn(async (event: RelayEvent) => {
@@ -113,6 +115,7 @@ function setup(
           sign: async (template) => signed(viewer, template),
           publish: async (event) => {
             await publish(event);
+            return receipt ?? "";
           },
         },
         query: async (filters) => {
@@ -285,6 +288,9 @@ function setup(
     setApply: (value: boolean) => {
       apply = value;
     },
+    setReceipt: (value: string | undefined) => {
+      receipt = value;
+    },
     setForeign: () => {
       foreign = true;
     },
@@ -322,6 +328,67 @@ it("adds a private-channel participant explicitly and confirms the live roster u
     t.person.pubkey,
   );
   await t.add();
+  expect(t.publish).toHaveBeenCalledOnce();
+});
+it("reads an addition the relay stored for a membership authority as requested", async () => {
+  // NIP-MA: `OK true "pending:..."` stores the request; the roster is unchanged.
+  const t = setup();
+  await t.ready();
+  t.setApply(false);
+  t.setReceipt("pending: waiting for the membership authority");
+  await expect(t.managedAdd()).resolves.toBe("requested");
+  expect(t.publish).toHaveBeenCalledOnce();
+  expect(t.session.memberAdditions.snapshot()).toEqual([
+    expect.objectContaining({
+      pubkey: t.person.pubkey,
+      pending: false,
+      confirmed: false,
+      requested: true,
+    }),
+  ]);
+  expect(t.records()).toEqual([
+    expect.objectContaining({ acknowledged: true }),
+  ]);
+});
+it.each(["roster read", "local ack"])(
+  "keeps an addition the relay stored for a membership authority as requested when its %s fails",
+  async (failing) => {
+    const t = setup();
+    await t.ready();
+    t.setApply(false);
+    t.setReceipt("pending: waiting for the membership authority");
+    if (failing === "roster read") t.setRosterFailure(true);
+    else t.setAcknowledgementFailure(true);
+    await expect(t.managedAdd()).resolves.toBe("requested");
+    // The answer was recorded once: a retry does not publish it again.
+    expect(t.publish).toHaveBeenCalledOnce();
+  },
+);
+it("confirms a stored addition the roster already shows even when its local ack fails", async () => {
+  const t = setup();
+  await t.ready();
+  // The relay stored it, and the next signed roster already lists the person.
+  t.setReceipt("pending: waiting for the membership authority");
+  t.setAcknowledgementFailure(true);
+  await expect(t.managedAdd()).resolves.toBeUndefined();
+  expect(t.publish).toHaveBeenCalledOnce();
+  expect(t.session.memberAdditions.snapshot()).toEqual([]);
+});
+it("still reports an accepted addition the roster lacks as unconfirmed", async () => {
+  const t = setup();
+  await t.ready();
+  t.setApply(false);
+  await expect(t.managedAdd()).rejects.toThrow(
+    "Addition is not confirmed in the member list yet.",
+  );
+});
+it("reads an agent addition the relay stored for a membership authority as requested", async () => {
+  const t = setup();
+  await t.ready();
+  await t.setAgent();
+  t.setApply(false);
+  t.setReceipt("pending: waiting for the membership authority");
+  await expect(t.profileAdd()).resolves.toEqual([t.person.pubkey]);
   expect(t.publish).toHaveBeenCalledOnce();
 });
 it("uses the bot role for an existing library agent", async () => {
@@ -1833,7 +1900,7 @@ it("stops a migration single retry when the member joins while recovery waits", 
     entered.resolve();
     return releaseAdoption.promise;
   });
-  const work = [holdAdoption];
+  const work: Promise<unknown>[] = [holdAdoption];
   try {
     await entered.promise;
     t.onLockWait(adoptionQueued.resolve);
@@ -2038,7 +2105,7 @@ it("reads the roster again after a write that couldn't be sent", async () => {
   );
   // The roster read before the agent's write omits it, so nothing else is sent.
   expect(send).toHaveBeenCalledOnce();
-  expect(added.size).toBe(0);
+  expect(added.members.size).toBe(0);
 });
 
 it("leaves out an agent whose Delete started", async () => {
