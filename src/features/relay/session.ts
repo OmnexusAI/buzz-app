@@ -2004,19 +2004,22 @@ export function createRelaySession(
   let mentionsDueAt = Date.now() + mentionsPeriod();
   const groupMentionMarks = transport?.mentionReaderGroups
     ? Object.freeze({
-        mark(ids: readonly string[]) {
+        mark(ids: readonly string[], reclassify = true) {
           const added = ids.filter((id) => !relayGroupMentions.has(id));
           for (const id of ids) {
             relayGroupMentions.delete(id);
             relayGroupMentions.add(id);
           }
-          // Evidence indexed before the mark, from a channel window or the
-          // live stream, said it didn't mention the viewer.
-          if (added.length) unread.relayMentionsMarked(added);
           for (const id of relayGroupMentions) {
             if (relayGroupMentions.size <= RELAY_GROUP_MENTIONS_KEPT) break;
             relayGroupMentions.delete(id);
           }
+          // Evidence indexed before the mark, from a channel window or the
+          // live stream, said it didn't mention the viewer.
+          if (reclassify && added.length) unread.relayMentionsMarked(added);
+        },
+        reclassify(ids: readonly string[]) {
+          if (ids.length) unread.relayMentionsMarked(ids);
         },
         has: (id: string) => relayGroupMentions.has(id),
       })

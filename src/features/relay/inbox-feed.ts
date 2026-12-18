@@ -62,7 +62,10 @@ export function createInboxFeed({
    * records events its mentions-of-me read returned, which mention the viewer
    * by construction, before unread classifies them; `has` asks. */
   groupMentions?: Readonly<{
-    mark: (ids: readonly string[]) => void;
+    /** Records ids; `reclassify` false defers unread's update to
+     * `reclassify`. */
+    mark: (ids: readonly string[], reclassify?: boolean) => void;
+    reclassify: (ids: readonly string[]) => void;
     has: (id: string) => boolean;
   }>;
   notify?: (listener: () => void) => void;
@@ -175,12 +178,14 @@ export function createInboxFeed({
       },
       signal,
       (events) => {
-        groupMentions?.mark(
-          events.flatMap((event) =>
-            event.tags.some(([name]) => name === "g") ? [event.id] : [],
-          ),
+        // The marks first, so these rows are admitted and marked incomplete;
+        // then unread classifies them again, with their previews guarded.
+        const marked = events.flatMap((event) =>
+          event.tags.some(([name]) => name === "g") ? [event.id] : [],
         );
+        groupMentions?.mark(marked, false);
         prepare(events);
+        groupMentions?.reclassify(marked);
       },
     );
   }
@@ -194,12 +199,32 @@ export function createInboxFeed({
   type Scope = "full" | "mentions" | "check";
   const SCOPE_RANK: Record<Scope, number> = { check: 0, mentions: 1, full: 2 };
   let workScope: Scope | undefined;
+  /** Rows a pass has checked since the feed was last cleared. Outside
+   * Activity's full read, the safety net checks only rows new to it, so a
+   * steady tick is one mentions read plus overlays for what's new. */
+  const checkedIds = new Set<string>();
+  const noteChecked = (ids: Iterable<string>) => {
+    for (const id of ids) {
+      checkedIds.delete(id);
+      checkedIds.add(id);
+    }
+    for (const id of checkedIds) {
+      if (checkedIds.size <= 2000) break;
+      checkedIds.delete(id);
+    }
+  };
   function refresh(scope: Scope = "full"): Promise<void> {
     if (closed) return Promise.resolve();
     if (work && workScope && SCOPE_RANK[workScope] >= SCOPE_RANK[scope])
       return work;
-    // A wider scope waits for the job in flight, then runs.
-    if (work) return work.then(() => refresh(scope));
+    // A wider scope waits for the job in flight, then runs, unless a
+    // disconnect or clear retired the feed meanwhile; the demand stays
+    // recorded so a reconnect honors it.
+    if (work) {
+      if (scope === "full") requested = true;
+      const queuedAt = epoch;
+      return work.then(() => (queuedAt === epoch ? refresh(scope) : undefined));
+    }
     if (scope === "full") requested = true;
     const full = scope === "full";
     const generation = epoch;
@@ -212,7 +237,9 @@ export function createInboxFeed({
       try {
         const pending = (events: readonly RelayEvent[]) => {
           if (closed || generation !== epoch || owned.signal.aborted) return;
-          const ids = project(events).map((event) => event.id);
+          const ids = project(events)
+            .map((event) => event.id)
+            .filter((id) => full || !checkedIds.has(id));
           if (ids.length)
             publish({
               incomplete: freezeArray([
@@ -246,7 +273,9 @@ export function createInboxFeed({
         const targets = [
           ...new Set([
             ...snapshot.incomplete,
-            ...project(mentions).map((event) => event.id),
+            ...project(mentions)
+              .map((event) => event.id)
+              .filter((id) => full || !checkedIds.has(id)),
           ]),
         ];
         const updates = await overlays(targets, [40003, 5, 9005], owned.signal);
@@ -263,6 +292,7 @@ export function createInboxFeed({
         );
         if (closed || generation !== epoch) return;
         const checked = new Set(targets);
+        noteChecked(checked);
         publish({
           ...(full ? { status: "ready" as const, error: undefined } : {}),
           incomplete: freezeArray(
@@ -293,6 +323,7 @@ export function createInboxFeed({
     return work;
   }
   function clear(incomplete: readonly string[] = []) {
+    checkedIds.clear();
     reactions.clear();
     epoch++;
     controller?.abort();

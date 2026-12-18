@@ -235,6 +235,91 @@ it("reads mentions on the recovery tick as NIP-LM's safety net, with Activity ne
     vi.useRealTimers();
   }
 });
+it("checks only rows new to the safety net on later ticks, leaving settled rows settled", async () => {
+  const h = setup(false, true);
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  const seen = message(h.alice, "room", "@team seen", 25, [
+    ["g", "33333333-3333-4333-8333-333333333333"],
+  ]);
+  const fresh = message(h.alice, "room", "@team fresh", 26, [
+    ["g", "33333333-3333-4333-8333-333333333333"],
+  ]);
+  const overlayIds = () =>
+    h.query.mock.calls.flatMap(([filters]) =>
+      filters.flatMap((filter) => filter["#e"] ?? []),
+    );
+  const tick = async (events: RelayEvent[]) => {
+    const work = h.session.inboxFeed.readMentions();
+    await vi.waitFor(() =>
+      expect(h.calls.some((call) => call.filters[0]?.["#t"])).toBe(true),
+    );
+    const index = h.calls.findIndex((call) => call.filters[0]?.["#t"]);
+    h.calls.splice(index, 1)[0]?.pending.resolve(events);
+    await work;
+  };
+  await tick([seen]);
+  expect(overlayIds()).toContain(seen.id);
+  h.query.mockClear();
+  const updates: string[][] = [];
+  h.session.inboxFeed.subscribe(() =>
+    updates.push([...h.session.inboxFeed.snapshot().incomplete]),
+  );
+  await tick([fresh, seen]);
+  // The settled row is neither re-checked nor sent back to updating.
+  expect(overlayIds()).toContain(fresh.id);
+  expect(overlayIds()).not.toContain(seen.id);
+  expect(updates.flat()).not.toContain(seen.id);
+  expect(h.session.inboxFeed.snapshot().incomplete).toEqual([]);
+});
+it("drops Activity's read queued behind a safety-net read when the connection drops, and reconnect honors it", async () => {
+  const h = setup(false, true);
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  const mentionReads = () => h.calls.filter((call) => call.filters[0]?.["#t"]);
+  const direct = () =>
+    h.calls.some((call) => call.filters[0]?.["#p"] && !call.filters[0]?.["#t"]);
+  void h.session.inboxFeed.readMentions();
+  await vi.waitFor(() => expect(mentionReads()).toHaveLength(1));
+  void h.session.inboxFeed.ensure();
+  h.session.inboxFeed.stale();
+  mentionReads()[0]?.pending.resolve([]);
+  await flush();
+  await flush();
+  // Nothing starts while disconnected.
+  expect(direct()).toBe(false);
+  expect(h.session.inboxFeed.snapshot().status).toBe("idle");
+  // Reconnect reads, as Activity asked.
+  h.session.inboxFeed.reconnect();
+  await vi.waitFor(() => expect(direct()).toBe(true));
+});
+it("guards a retained group message's preview before unread reclassifies it from the safety net", async () => {
+  const h = setup(false, true);
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  const grouped = message(h.alice, "room", "@team original", 25, [
+    ["g", "33333333-3333-4333-8333-333333333333"],
+  ]);
+  // The channel copy first, with no group known.
+  h.live.receive([grouped]);
+  await flush();
+  let unguarded = false;
+  h.session.unread.subscribeInbox(() => {
+    if (
+      h.session.unread.attention("room", grouped.id).mentioned &&
+      !h.session.inboxFeed.snapshot().incomplete.includes(grouped.id)
+    )
+      unguarded = true;
+  });
+  void h.session.inboxFeed.readMentions();
+  await vi.waitFor(() =>
+    expect(h.calls.some((call) => call.filters[0]?.["#t"])).toBe(true),
+  );
+  h.calls.find((call) => call.filters[0]?.["#t"])?.pending.resolve([grouped]);
+  await vi.waitFor(() =>
+    expect(h.session.unread.attention("room", grouped.id)).toMatchObject({
+      mentioned: true,
+    }),
+  );
+  expect(unguarded).toBe(false);
+});
 it("runs Activity's full read after a safety-net read in flight, which settles its own rows first", async () => {
   const h = setup(false, true);
   h.admit([h.viewer.pubkey, h.alice.pubkey]);
