@@ -218,6 +218,10 @@ it("reads mentions on the recovery tick as NIP-LM's safety net, with Activity ne
         viaGroup: true,
       }),
     );
+    // Its edits and deletions aren't checked yet, so Activity doesn't show
+    // its body until its first read settles them.
+    expect(h.session.inboxFeed.snapshot().incomplete).toContain(dropped.id);
+    expect(h.session.inboxFeed.snapshot().status).toBe("idle");
   } finally {
     vi.useRealTimers();
   }

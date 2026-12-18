@@ -2063,3 +2063,50 @@ it("alerts once as a group mention a reply in a muted room whose thread alert mu
   await flush();
   expect(h.show).toHaveBeenCalledOnce();
 });
+
+it("doesn't alert again as a mention a thread alert already submitted when a mute lands during its sound check", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_005_000);
+  const h = await setup(
+    Promise.resolve(),
+    undefined,
+    undefined,
+    {
+      decode: async () => ({
+        sections: [],
+        assignments: {},
+        starred: [],
+        muted: [],
+      }),
+      write: async ({ muted }) => (muted ? ["room"] : []),
+    },
+    false,
+    undefined,
+    true,
+  );
+  await h.owner.session.sidebarPreferences.ensure();
+  h.notifications.updatePreferences({ sound: true });
+  let release = () => {};
+  h.show.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+  );
+  const parent = message(h.viewer, "room", "mine", 1_779_999_990);
+  h.emit([parent], "replay");
+  await flush();
+  const reply = message(h.peer, "room", "@team see", 1_780_000_000, [
+    ["e", parent.id, "", "reply"],
+    ["g", "33333333-3333-4333-8333-333333333333"],
+  ]);
+  h.emit([reply], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  // The banner is out; a mute now rechecks only its sound.
+  await h.owner.session.sidebarPreferences.setMute("room", true);
+  await flush();
+  release();
+  h.emit([reply], "live", "room", true);
+  await flush();
+  await flush();
+  expect(h.show).toHaveBeenCalledOnce();
+});

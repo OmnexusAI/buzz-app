@@ -2844,12 +2844,12 @@ export function relayBrokerPlugin({
                     discoveryRetry = undefined;
                     getAuthority(relay).then(
                       (authority) => {
-                        if (stream.traffic !== traffic) return;
+                        if (closed || stream.traffic !== traffic) return;
                         if (authority.mentionKinds)
                           traffic.watchMentions(authority.mentionKinds);
                       },
                       () => {
-                        if (stream.traffic !== traffic) return;
+                        if (closed || stream.traffic !== traffic) return;
                         delay = Math.min(delay * 2, 60_000);
                         retryDiscovery();
                       },

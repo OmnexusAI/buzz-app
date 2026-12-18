@@ -714,6 +714,27 @@ export function subscribeRelayTraffic(
   const controlling = () => listening().length > 0;
   let mentionsRetry: ReturnType<typeof setTimeout> | undefined;
   let mentionsRetryMs = MENTIONS_RETRY_MS;
+  /** NIP-LM: live mentions that failed (an `error:` CLOSED, or setup that
+   * never got EOSE) are asked again on a jittered, capped backoff of their
+   * own, while the periodic mentions read covers the gap. */
+  const retryMentions = (route: Route, reason: string) => {
+    log.info(`${peer} live mentions unavailable: ${reason}`);
+    clearTimeout(route.deadline);
+    closeWire(route);
+    route.status = "error";
+    route.error = reason;
+    if (!mentionsRetry) {
+      const wait = mentionsRetryMs * (0.5 + random() / 2);
+      mentionsRetryMs = Math.min(mentionsRetryMs * 2, MENTIONS_RETRY_MAX_MS);
+      mentionsRetry = setTimeout(() => {
+        mentionsRetry = undefined;
+        const current = routes.get("mentions");
+        if (current?.status === "error") replace(current);
+        syncInterests();
+      }, wait);
+    }
+    notify();
+  };
   const resetMentions = () => {
     clearTimeout(mentionsRetry);
     mentionsRetry = undefined;
@@ -1579,7 +1600,13 @@ export function subscribeRelayTraffic(
       }
       wires.set(wire, route);
       route.deadline = setTimeout(() => {
-        if (wires.get(wire) === route)
+        if (wires.get(wire) !== route) return;
+        if (route.id === "mentions")
+          retryMentions(
+            route,
+            "error: live mentions setup timed out; retry available",
+          );
+        else
           fail(
             route,
             "Live subscription setup timed out; retry available",
@@ -2603,24 +2630,7 @@ export function subscribeRelayTraffic(
         // deliver them; the socket stays up. Ask again on a jittered, capped
         // backoff of its own, while the periodic mentions read covers the gap.
         if (route.id === "mentions" && reason.startsWith("error:")) {
-          log.info(`${peer} live mentions closed: ${reason}`);
-          closeWire(route);
-          route.status = "error";
-          route.error = reason;
-          if (!mentionsRetry) {
-            const wait = mentionsRetryMs * (0.5 + random() / 2);
-            mentionsRetryMs = Math.min(
-              mentionsRetryMs * 2,
-              MENTIONS_RETRY_MAX_MS,
-            );
-            mentionsRetry = setTimeout(() => {
-              mentionsRetry = undefined;
-              const current = routes.get("mentions");
-              if (current) replace(current);
-              syncInterests();
-            }, wait);
-          }
-          notify();
+          retryMentions(route, reason);
           return;
         }
         if (route.id === "control" && reason.startsWith("restricted:")) {
@@ -2984,6 +2994,8 @@ export function subscribeRelayTraffic(
         replayStopped = false;
         for (const route of routes.values()) {
           if (route.status !== "error") continue;
+          // Live mentions keep their own jittered retry (NIP-LM).
+          if (route.id === "mentions") continue;
           route.status = "pending";
           route.count = 0;
           route.counts = new Map();

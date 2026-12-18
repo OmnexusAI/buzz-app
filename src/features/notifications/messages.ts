@@ -233,6 +233,7 @@ export function bindMessageNotifications(
         const sender = message.workflowOwnerId
           ? () => "person" as const
           : () => check(author());
+        let submitted = false;
         void notifications.admit(
           current,
           labels[category],
@@ -282,7 +283,7 @@ export function bindMessageNotifications(
                 attention.status !== "ineligible" &&
                 !owned.quietAgentIncoming(message, true, true)
               )
-                suppressNonMention(message.messageId);
+                if (!submitted) suppressNonMention(message.messageId);
               return false;
             }
             if (category === "mention") {
@@ -332,7 +333,7 @@ export function bindMessageNotifications(
                 !preferences.cached &&
                 preferences.data?.muted.includes(message.channelId)
               ) {
-                suppressNonMention(message.messageId);
+                if (!submitted) suppressNonMention(message.messageId);
                 return false;
               }
               if (
@@ -361,8 +362,11 @@ export function bindMessageNotifications(
             // not cancel the alert; a read row no longer in view stays quiet.
             return attention.unread || (whileViewing && attention.viewing);
           },
-          () =>
-            messageNotificationText(
+          () => {
+            // Submitted: a later cancel (a sound recheck) is no longer one
+            // that kept this alert from showing.
+            submitted = true;
+            return messageNotificationText(
               message,
               current() ?? category,
               owned.channels
@@ -381,7 +385,8 @@ export function bindMessageNotifications(
               ),
               owned.unread.attention(message.channelId, message.messageId)
                 .viaGroup,
-            ),
+            );
+          },
         );
       }
     };

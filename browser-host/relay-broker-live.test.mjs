@@ -2632,3 +2632,30 @@ test("a stream whose NIP-11 discovery failed once adds its live mentions subscri
     await h.close();
   }
 });
+
+test("a closed stream stops asking again for NIP-11 discovery", async () => {
+  let calls = 0;
+  let release;
+  const h = await harness(0, undefined, {
+    authorityGate: async () => {
+      calls++;
+      if (calls === 1) throw new Error("NIP-11 timed out");
+      // The retry is still waiting when the stream closes, then fails.
+      await new Promise((resolve) => {
+        release = resolve;
+      });
+      throw new Error("NIP-11 timed out");
+    },
+  });
+  try {
+    const stream = await h.post([]);
+    await until(() => calls === 2);
+    stream.abort();
+    await delay(50);
+    release();
+    await delay(2500);
+    expect(calls).toBe(2);
+  } finally {
+    await h.close();
+  }
+});

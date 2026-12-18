@@ -5,6 +5,7 @@ import {
   LIVE_MENTIONS_MARKER,
   liveProvenance,
   MENTIONS_RETRY_MS,
+  SETUP_TIMEOUT_MS,
   subscribeRelayTraffic,
   type LiveCallbacks,
 } from "./live";
@@ -255,6 +256,26 @@ it("adds the mentions subscription when discovery learns its kinds after the str
     h.owner.watchMentions?.([9, 40002]);
     await vi.waitFor(() => expect(mentionRequests(h.socket)).toHaveLength(1));
     expect(h.socket.readyState).toBe(1);
+  } finally {
+    h.owner.dispose();
+  }
+});
+
+it("retries live mentions whose setup never got EOSE on its own backoff, which a generic retry doesn't bypass", async () => {
+  vi.useFakeTimers();
+  const h = setup([9, 40002], () => 1);
+  try {
+    await h.socket.auth();
+    await vi.waitFor(() => expect(mentionRequests(h.socket)).toHaveLength(1));
+    // No EOSE: the setup deadline passes with the socket still up.
+    await vi.advanceTimersByTimeAsync(SETUP_TIMEOUT_MS);
+    expect(h.socket.readyState).toBe(1);
+    // Unrelated recovery retries the stream's failed routes, not this one.
+    h.owner.retry();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(mentionRequests(h.socket)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(MENTIONS_RETRY_MS);
+    await vi.waitFor(() => expect(mentionRequests(h.socket)).toHaveLength(2));
   } finally {
     h.owner.dispose();
   }

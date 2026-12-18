@@ -294,14 +294,30 @@ export function createInboxFeed({
      * feeds unread and alerts; `#p` history and overlays stay with Inbox. */
     async readMentions() {
       if (closed || !groupMentions) return;
+      // Activity in use: the full read, which settles each recovered
+      // message's edits and deletions before Activity shows its body.
+      if (requested && snapshot.status !== "idle") {
+        await refresh();
+        return;
+      }
+      // Otherwise the mentions read alone: what it recovers is marked
+      // incomplete, and Activity's first read settles it.
       const owned = new AbortController();
       const generation = epoch;
       try {
-        await mentionsOfMe(owned.signal);
+        await mentionsOfMe(owned.signal, (events) => {
+          if (closed || generation !== epoch) return;
+          const ids = project(events).map((event) => event.id);
+          if (ids.length)
+            publish({
+              incomplete: freezeArray([
+                ...new Set([...snapshot.incomplete, ...ids]),
+              ]),
+            });
+        });
       } catch {
         // The next period reads again.
       }
-      if (generation !== epoch) owned.abort();
     },
     stale() {
       reactions.stale();
