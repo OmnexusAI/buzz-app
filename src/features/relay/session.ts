@@ -244,6 +244,8 @@ import {
 } from "./background-lane";
 
 const EMPTY_LOCAL_WRITES: readonly OutgoingEvent[] = Object.freeze([]);
+/** Group mentions the relay's mentions-of-me read returned, kept by id. */
+const RELAY_GROUP_MENTIONS_KEPT = 2000;
 
 export type EventViewSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
@@ -1989,7 +1991,26 @@ export function createRelaySession(
       : undefined,
   });
   void reads.ready.then(() => threadFollows.refresh());
+  // Events the relay's mentions-of-me read returned for a group the viewer
+  // is in: they mention the viewer by construction. Bounded, oldest first out.
+  const relayGroupMentions = new Set<string>();
+  const groupMentionMarks = transport?.mentionReaderGroups
+    ? Object.freeze({
+        mark(ids: readonly string[]) {
+          for (const id of ids) {
+            relayGroupMentions.delete(id);
+            relayGroupMentions.add(id);
+          }
+          for (const id of relayGroupMentions) {
+            if (relayGroupMentions.size <= RELAY_GROUP_MENTIONS_KEPT) break;
+            relayGroupMentions.delete(id);
+          }
+        },
+        has: (id: string) => relayGroupMentions.has(id),
+      })
+    : undefined;
   const unread = createUnread({
+    ...(groupMentionMarks ? { relayMentioned: groupMentionMarks.has } : {}),
     profiles: profiles.queries,
     ...(quietAgents ? { quietAgents } : {}),
     reads,
@@ -2111,6 +2132,7 @@ export function createRelaySession(
       ),
     channels: channels.queries,
     viewer: transport?.viewer ?? "",
+    ...(groupMentionMarks ? { groupMentions: groupMentionMarks } : {}),
     notify,
   });
   let traffic: LiveSubscription | undefined;

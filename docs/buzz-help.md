@@ -122,7 +122,9 @@ if that desktop app is up and running.
   add a group chip that mentions the group. Its members in the conversation
   are notified. In a public channel, members who aren't in it may be
   notified too. Where you can add members, turn on **Add when I send** above
-  the composer to add them first.
+  the composer to add them first. A mention that reaches you through a group
+  you're in shows in **Activity** and alerts you like a mention of you, and
+  its notification says it mentioned a group you're in.
   When another service decides who's in a group, its page says so and shows no
   members or member changes.
 - **Canvas**: shared Markdown notes for a channel.

@@ -2005,22 +2005,12 @@ it("counts a g mention indexed before the viewer's group roster once it arrives"
   const now = Math.floor(Date.now() / 1000);
   const early = message(h.alice, "room", "@team look", now, [["g", "team"]]);
   const elsewhere = message(h.alice, "room", "@ops look", now, [["g", "ops"]]);
-  // History never waits on a roster.
-  const old = message(h.alice, "room", "@ops old", 20, [["g", "ops"]]);
-  h.emit([early, elsewhere, old]);
+  h.emit([early, elsewhere]);
   const mentions = () =>
     h.session.unread
       .activity("room")
       .mentions?.map(({ messageId }) => messageId) ?? [];
   expect(mentions()).toEqual([]);
-  // Live, each says its group hasn't settled, for alerts to wait on.
-  for (const id of [early.id, elsewhere.id])
-    expect(h.session.unread.attention("room", id)).toMatchObject({
-      groupPending: true,
-    });
-  expect(h.session.unread.attention("room", old.id)).not.toHaveProperty(
-    "groupPending",
-  );
   // A group is never a listed channel, so only its roster changes here.
   h.emit([
     roster(h.relay, "team", [h.viewer.pubkey], 11),
@@ -2037,7 +2027,6 @@ it("counts a g mention indexed before the viewer's group roster once it arrives"
     category: "mention",
     viaGroup: true,
   });
-  expect(settled).not.toHaveProperty("groupPending");
   // A group the viewer isn't in never becomes theirs.
   expect(h.session.unread.attention("room", elsewhere.id)).not.toHaveProperty(
     "category",

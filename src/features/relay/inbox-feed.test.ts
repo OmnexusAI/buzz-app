@@ -4,7 +4,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { eventDto } from "./events";
 import { createRelaySession } from "./session";
-import { keypair, message, metadata, roster, signed } from "./testing";
+import { flush, keypair, message, metadata, roster, signed } from "./testing";
 import type { RelayEvent, ReadFilter } from "./events";
 import type { LiveCallbacks } from "./live";
 import { byteSize } from "./budget";
@@ -46,7 +46,11 @@ function setup(attributed = false, mentionableGroups = false) {
     relayAuthor: relay.pubkey,
     ...(attributed ? { archiveAuthority: relay.pubkey } : {}),
     ...(mentionableGroups
-      ? { groups: true as const, mentionableGroups: true as const }
+      ? {
+          groups: true as const,
+          mentionableGroups: true as const,
+          mentionReaderGroups: true as const,
+        }
       : {}),
     query,
     media: () => undefined,
@@ -109,54 +113,64 @@ it("reads addressed history independently of the retained unread window, never a
     { kinds: [40002, 9], "#p": [h.viewer.pubkey], limit: 50 },
   ]);
 });
-it("reads mentions of every group the viewer is in beside its own, again once their groups arrive", async () => {
+it("reads mentions of the viewer's groups through the relay's mentions-of-me filter, which decides which groups are theirs", async () => {
   const h = setup(false, true);
   h.admit([h.viewer.pubkey, h.alice.pubkey]);
-  // Inbox loads before discovery has found the viewer's groups.
-  const first = h.session.inboxFeed.ensure();
-  (await take(h, 9)).resolve([]);
-  await first;
-  expect(h.calls).toEqual([]);
+  // No group roster is known here: the relay resolves the viewer's groups.
   const team = "33333333-3333-4333-8333-333333333333";
-  const quiet = "44444444-4444-4444-8444-444444444444";
-  const group = (id: string, mentionable: boolean) => [
-    signed(h.relay, {
-      kind: 39002,
-      content: "",
-      created_at: 10,
-      tags: [
-        ["d", id],
-        ["t", "group"],
-        ["p", h.viewer.pubkey],
-      ],
-    }),
-    metadata(h.relay, id, "Team", 10, [
-      ["t", "group"],
-      ...(mentionable ? [["handle", "team"], ["mentionable"]] : []),
-    ]),
-  ];
-  h.live.receive([...group(team, true), ...group(quiet, false)]);
   const grouped = message(h.alice, "room", "@team look", 20, [["g", team]]);
-  // Sent while the group was mentionable; mentions have since been turned
-  // off, and the mention stays.
-  const earlier = message(h.alice, "room", "@team earlier", 19, [["g", quiet]]);
-  const elsewhere = message(h.alice, "room", "@other", 21, [
-    ["g", "55555555-5555-4555-8555-555555555555"],
-  ]);
-  (await take(h, 9)).resolve([]);
+  const direct = addressed(h, "direct", 21);
+  const first = h.session.inboxFeed.ensure();
+  (await take(h, 9)).resolve([direct]);
+  await vi.waitFor(() =>
+    expect(h.calls.some((call) => call.filters[0]?.["#t"])).toBe(true),
+  );
+  const filters = h.calls.find((call) => call.filters[0]?.["#t"])?.filters;
   const groupRead = await take(h, 9);
-  groupRead.resolve([grouped, earlier, elsewhere]);
+  expect(filters).toEqual([
+    expect.objectContaining({
+      "#p": [h.viewer.pubkey],
+      "#t": ["buzz:mentions", "buzz:mentions-groups"],
+      since: expect.any(Number),
+    }),
+  ]);
+  expect(filters?.[0]).not.toHaveProperty("#g");
+  groupRead.resolve([grouped, direct]);
+  await first;
   await vi.waitFor(() =>
     expect(
       h.session.unread.inbox().items.map((item) => item.messageId),
-    ).toEqual([grouped.id, earlier.id]),
+    ).toEqual([direct.id, grouped.id]),
   );
-  // Every group the viewer is in is read, mentionable now or not.
   expect(
-    h.query.mock.calls
-      .flatMap(([filters]) => filters.flatMap((filter) => filter["#g"] ?? []))
-      .sort(),
-  ).toEqual([team, quiet].sort());
+    h.session.unread
+      .inbox()
+      .items.find((item) => item.messageId === grouped.id),
+  ).toMatchObject({ mentioned: true });
+  expect(h.session.unread.attention("room", grouped.id)).toMatchObject({
+    mentioned: true,
+    viaGroup: true,
+  });
+  // A group mention the ordinary channel read delivers, outside that read,
+  // still needs the channel list to say the group is theirs.
+  const stray = message(h.alice, "room", "@team stray", 22, [["g", team]]);
+  h.live.receive([stray]);
+  await flush();
+  expect(
+    h.session.unread.inbox().items.map((item) => item.messageId),
+  ).not.toContain(stray.id);
+});
+it("reads no group mentions where the relay doesn't advertise them for the reader", async () => {
+  const h = setup();
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  const work = h.session.inboxFeed.ensure();
+  (await take(h, 9)).resolve([]);
+  await work;
+  expect(
+    h.query.mock.calls.some(([filters]) =>
+      filters.some((filter) => filter["#t"]),
+    ),
+  ).toBe(false);
 });
 it("reconciles live addressed updates and drops membership-revoked history before listeners", async () => {
   const h = setup();

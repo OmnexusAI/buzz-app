@@ -642,12 +642,17 @@ A writer:
 
 A reader:
 
-- MUST treat a `g` tag naming a group the reader is in as an addressed
-  mention of the reader, like a `p` tag naming them, except on the reader's
-  own message;
-- reads mentions addressed to its groups with `#g`, at parity with `#p`, for
-  every group the reader is in: a group's earlier mentions stay after its
-  mentions are turned off, which gates only new sends; and
+- reads its mentions through the relay's mentions-of-me read, where the
+  relay advertises NIP-11 `live_mentions.reader_groups`: `#p` naming only the
+  reader with `#t: ["buzz:mentions", "buzz:mentions-groups"]` and a time
+  window. The relay resolves which groups the reader is in when it reads, so
+  the reader keeps no group roster and makes no `#g` read of its own, and
+  everything that read returns is an addressed mention of the reader, except
+  on the reader's own message. A group's earlier mentions stay after its
+  mentions are turned off, which gates only new sends;
+- inside an ordinary channel read, treats a `g` tag as a mention of the
+  reader only when the group is one the channel list already shows them in;
+  and
 - shows `@handle` as a group mention only when the message's `g` tag names
   that group and the handle names it unambiguously; otherwise the text stays
   text.

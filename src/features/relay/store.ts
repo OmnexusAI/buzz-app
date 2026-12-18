@@ -651,9 +651,6 @@ export function createChannelStore(
       : UNAVAILABLE;
   let allowed: Set<string> | undefined;
   let coverage: "partial" | undefined;
-  /** A roster pass has read the viewer's group rosters completely; until
-   * then a group missing from `viewerGroups` may still be theirs. */
-  let groupsScanned = false;
   const discovery = transport
     ? new DiscoveryState(
         transport.viewer,
@@ -3610,10 +3607,6 @@ export function createChannelStore(
       let groups: readonly RelayEvent[] | "skipped" | "cancelled" | undefined;
       let groupsPaged = false;
       let groupsMerged = false;
-      // This pass read the viewer's group rosters completely; they count as
-      // known only once applied, with a roster page or on their own. A skipped
-      // or failed scan never does: a group missing then may still be theirs.
-      let scannedGroups = false;
       // Applying this pass's own complete roster moves `epoch`, and can retire
       // the reads in flight, so a group scan is stale only once the session's
       // cache is.
@@ -3650,7 +3643,6 @@ export function createChannelStore(
           // A roster can move ahead of a paged scan's cursor, as below, so
           // its pass needs the same omission confirmation.
           if (groupsPaged) paged = true;
-          scannedGroups = true;
           const found: readonly RelayEvent[] = groups;
           for (const event of found) {
             const id = tag(event, "d");
@@ -3733,13 +3725,7 @@ export function createChannelStore(
         const confirming = confirmingMetadata
           ? metadataConfirmation
           : undefined;
-        // Applying is synchronous: the groups and the flag that says they are
-        // known land together. If overflow moved, the scan applies as
-        // additions only, so a group the viewer left stays joined until a later
-        // scan: that errs toward a stray mention, never a missed one.
-        const groupsBefore = groupsScanned;
-        groupsScanned = true;
-        const applied = applyDiscovery(found, {
+        applyDiscovery(found, {
           ...(discovery.overflowRevision === overflowRevision
             ? {
                 complete: groupComplete,
@@ -3757,13 +3743,6 @@ export function createChannelStore(
           void confirming.then(() => {
             if (!disposed) void confirmMetadata();
           });
-        if (!applied) {
-          groupsScanned = groupsBefore;
-          return;
-        }
-        // An empty or unchanged result publishes nothing on its own, but
-        // messages waiting on the viewer's groups need to hear they settled.
-        if (!groupsBefore) setList(list, true);
         // An exact lookup each, as a link would read it: one that fails
         // leaves the group unnamed for the next pass.
         const fresh = [...scanned].filter((id) => !discovery.named(id));
@@ -3824,11 +3803,6 @@ export function createChannelStore(
         const pageComplete = shortPage ? ids : undefined;
         const evidence = system.length ? [...system, ...rosters] : rosters;
         system = [];
-        // Applying is synchronous: the groups just scanned and the flag that
-        // says they are known land together.
-        const groupsBefore = groupsScanned;
-        if (scannedGroups) groupsScanned = true;
-        scannedGroups = false;
         if (
           !applyDiscovery(evidence, {
             complete: !paged ? pageComplete : undefined,
@@ -3838,10 +3812,8 @@ export function createChannelStore(
             listing: { events: members, ids },
             follow: "retry",
           })
-        ) {
-          groupsScanned = groupsBefore;
+        )
           return;
-        }
         const overflowed = discovery.overflowRevision !== overflowRevision;
         if (overflowed) complete = undefined;
         if (disposed || (!shortPage && generation !== epoch)) return;
@@ -3862,10 +3834,6 @@ export function createChannelStore(
       // A pass that stopped short of a complete read still applies groups
       // that are back, or picks them up when they come.
       const lateGroups = mergeGroups(true);
-      if (scannedGroups) {
-        groupsScanned = true;
-        scannedGroups = false;
-      }
       if (lateGroups.length)
         applyDiscovery(lateGroups, {
           observedAt,
@@ -5978,10 +5946,6 @@ export function createChannelStore(
             disposed || !discovery
               ? []
               : discovery.viewerGroups().map(({ id }) => id),
-          // Without NIP-CL no pass can scan groups, so there is nothing more
-          // to wait for than the roster read itself.
-          viewerGroupsSettled: () =>
-            groupsScanned || !transport.channelIdentity,
         }
       : {}),
     matchPublic,

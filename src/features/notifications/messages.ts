@@ -8,15 +8,10 @@ import { communityDestination } from "../communities/destination";
 import type { OpenTarget } from "../navigation/targets";
 import type { IncomingListener } from "../relay/incoming";
 import { relayPartition } from "../relay/partition";
-import { LIVE_ALERT_WINDOW_SECONDS } from "../relay/unread";
 import type { RelaySession } from "../relay/session";
 import type { NotificationsService } from "./service";
 import { OWN_AGENT_MESSAGES } from "./preferences";
 import { messageNotificationText } from "./content";
-
-/** How long before a live alert's window ends a message still waiting on
- * the viewer's groups goes through as it is. */
-const FALLBACK_MARGIN_SECONDS = 10;
 
 const labels = {
   mention: "Mentions",
@@ -168,70 +163,18 @@ export function bindMessageNotifications(
         if (!valid()) return;
         const age = Date.now() - message.createdAt * 1000;
         // Coordination between agents never alerts people.
-        if (
-          age < -30000 ||
-          age > LIVE_ALERT_WINDOW_SECONDS * 1000 ||
-          message.audience
-        )
-          continue;
+        if (age < -30000 || age > 120000 || message.audience) continue;
         const attention = owned.unread.attention(
           message.channelId,
           message.messageId,
         );
-        // A message naming a group whose roster hasn't loaded has no category
-        // yet: it waits in the service, under its cancellation, until the
-        // viewer's groups settle it. If they never load, it goes through as
-        // it is shortly before its window ends.
-        const late = () =>
-          Date.now() - message.createdAt * 1000 >
-          (LIVE_ALERT_WINDOW_SECONDS - FALLBACK_MARGIN_SECONDS) * 1000;
-        const muted = () => {
-          const preferences = owned.sidebarPreferences.snapshot();
-          return (
-            !preferences.cached &&
-            !!preferences.data?.muted.includes(message.channelId)
-          );
-        };
-        let mutedWhileWaiting = false;
-        const current = () => {
-          const now = owned.unread.attention(
-            message.channelId,
-            message.messageId,
-          );
-          // A reply whose conversation lookup is pending may become thread
-          // attention; admission waits until the lookup decides it.
-          const known = now.category ?? (now.pending ? "thread" : undefined);
-          if (!now.groupPending) return known;
-          // Late, it goes through as it is, but only where that could alert:
-          // otherwise it keeps waiting for the groups to make it a mention.
-          if (
-            late() &&
-            known &&
-            notifications.snapshot().preferences.categories[known] !== false &&
-            (known === "mention" || !(mutedWhileWaiting || muted()))
-          )
-            return known;
-          return undefined;
-        };
-        const waiting = !!attention.groupPending;
-        if (waiting)
-          setTimeout(
-            () => notifications.revalidate(),
-            Math.max(
-              0,
-              message.createdAt * 1000 +
-                (LIVE_ALERT_WINDOW_SECONDS - FALLBACK_MARGIN_SECONDS) * 1000 -
-                Date.now(),
-            ),
-          );
         // Nor does an agent where a plugin made agents quiet, apart from a
         // mention of the viewer it still counts.
-        if (
-          !waiting &&
-          owned.quietAgentIncoming(message, !!attention.mentioned)
-        )
-          continue;
-        const category = current();
+        if (owned.quietAgentIncoming(message, !!attention.mentioned)) continue;
+        // A reply whose conversation lookup is pending may become thread
+        // attention; admission waits until the lookup decides it.
+        const category =
+          attention.category ?? (attention.pending ? "thread" : undefined);
         const soloReply =
           category === "mention"
             ? localSoloAgentReply(
@@ -241,10 +184,9 @@ export function bindMessageNotifications(
               )
             : undefined;
         if (
-          !waiting &&
-          (!category ||
-            (attention.status !== "eligible" && !attention.pending) ||
-            soloReply === "reply")
+          !category ||
+          (attention.status !== "eligible" && !attention.pending) ||
+          soloReply === "reply"
         )
           continue;
         // Where a plugin made agents quiet, a relayed message is the verified
@@ -270,8 +212,8 @@ export function bindMessageNotifications(
           ? () => "person" as const
           : () => check(author());
         void notifications.admit(
-          current,
-          labels[category ?? "mention"],
+          category,
+          labels[category],
           {
             sourceKey: message.messageId,
             target: {
@@ -296,11 +238,7 @@ export function bindMessageNotifications(
           },
           valid,
           () => {
-            if (
-              !valid() ||
-              Date.now() - message.createdAt * 1000 >
-                LIVE_ALERT_WINDOW_SECONDS * 1000
-            )
+            if (!valid() || Date.now() - message.createdAt * 1000 > 120000)
               return false;
             // Before any wait: a plugin quieting the conversation, or its
             // mentions, meanwhile cancels the alert for good, as does
@@ -309,16 +247,6 @@ export function bindMessageNotifications(
               message.channelId,
               message.messageId,
             );
-            const category = current();
-            if (category === undefined) {
-              // A mute while it waits still cancels it, unless the groups
-              // then make it a mention, which bypasses mute.
-              if (muted()) mutedWhileWaiting = true;
-              // Quiet even as a confirmed mention: nothing the groups settle
-              // could let it alert, so it's cancelled now.
-              if (owned.quietAgentIncoming(message, true, true)) return false;
-              return attention.groupPending ? "wait" : false;
-            }
             if (
               attention.status === "ineligible" ||
               owned.quietAgentIncoming(message, !!attention.mentioned)
@@ -367,7 +295,11 @@ export function bindMessageNotifications(
             // alerts at startup; a display-only saved copy cannot cancel them.
             if (!attention.mentioned) {
               const preferences = owned.sidebarPreferences.snapshot();
-              if (mutedWhileWaiting || muted()) return false;
+              if (
+                !preferences.cached &&
+                preferences.data?.muted.includes(message.channelId)
+              )
+                return false;
               if (
                 preferences.status !== "ready" &&
                 preferences.status !== "unsupported"
@@ -376,7 +308,11 @@ export function bindMessageNotifications(
             }
             const whileViewing =
               notifications.snapshot().preferences.notifyWhileViewing;
-            if (!whileViewing && attention.viewing) return false;
+            if (
+              (!attention.pending && attention.category !== category) ||
+              (!whileViewing && attention.viewing)
+            )
+              return false;
             if (
               sync.status === "loading" ||
               sync.status === "error" ||
@@ -393,7 +329,7 @@ export function bindMessageNotifications(
           () =>
             messageNotificationText(
               message,
-              current() ?? "mention",
+              category,
               owned.channels
                 .list()
                 .channels.find((item) => item.id === message.channelId),

@@ -7,8 +7,13 @@ import type { RelayReader } from "./reader";
 import { freezeArray } from "../../shared/freeze-array.ts";
 
 const mentionKinds = [9, 40002];
-/** Groups per `#g` read; a viewer in more groups reads them in chunks. */
-const MAX_GROUP_FILTER = 100;
+/** The relay's mentions-of-me read with its group opt-in (NIP-11
+ * `live_mentions.reader_groups`): it also returns events that `g`-tag a group
+ * the reader is in, resolved by the relay when it reads. */
+const MENTIONS_OF_ME = ["buzz:mentions", "buzz:mentions-groups"];
+/** Group reads always carry a window: their cost grows with how many group
+ * mentions it holds. */
+const GROUP_MENTIONS_WINDOW_SECONDS = 30 * 24 * 60 * 60;
 const cursorOf = (event: RelayEvent) => ({
   until: event.created_at,
   before_id: event.id,
@@ -35,6 +40,7 @@ export function createInboxFeed({
   addressedRead,
   retainedEvent,
   retainedEditIds,
+  groupMentions,
   notify = (listener) => listener(),
 }: {
   viewer: string;
@@ -52,6 +58,13 @@ export function createInboxFeed({
     signal: AbortSignal,
     prepare: (events: readonly RelayEvent[]) => void,
   ) => Promise<readonly RelayEvent[]>;
+  /** Where the relay advertises `live_mentions.reader_groups`: `mark`
+   * records events its mentions-of-me read returned, which mention the viewer
+   * by construction, before unread classifies them; `has` asks. */
+  groupMentions?: Readonly<{
+    mark: (ids: readonly string[]) => void;
+    has: (id: string) => boolean;
+  }>;
   notify?: (listener: () => void) => void;
 }) {
   const reactions = createInboxReactions({
@@ -72,22 +85,12 @@ export function createInboxFeed({
     incomplete: [],
   });
   const listeners = new Set<() => void>();
-  /** Every group the viewer is in: mentionable gates new sends only, so a
-   * group's earlier mentions stay readable after mentions are turned off. */
-  const groupsIn = () => channels.viewerGroups?.() ?? [];
-  /** Groups a read has asked `#g` for since the feed was last cleared. */
-  const groupsAsked = new Set<string>();
-  const newGroups = () => groupsIn().some((id) => !groupsAsked.has(id));
   // Metadata can hide a row without revoking access. Settle its overlays before
   // later ordinary metadata can reveal the retained mention.
   const admitted = (event: RelayEvent) => {
-    const groups = channels.viewerGroups?.() ?? [];
     if (
-      !event.tags.some(
-        ([name, value]) =>
-          (name === "p" && value === viewer) ||
-          (name === "g" && !!value && groups.includes(value)),
-      )
+      !event.tags.some(([name, value]) => name === "p" && value === viewer) &&
+      !groupMentions?.has(event.id)
     )
       return false;
     const hs = event.tags.filter(([name]) => name === "h");
@@ -165,9 +168,6 @@ export function createInboxFeed({
     controller = owned;
     // Do not clear incomplete targets on retry: the new first read can re-admit
     // the old body before its stored overlays are checked again.
-    // Taken before any read, so a failed read never asks again by itself.
-    const groups = groupsIn();
-    for (const id of groups) groupsAsked.add(id);
     work = (async () => {
       try {
         // Bounded addressed chat history; nonchat and approvals belong elsewhere.
@@ -189,23 +189,30 @@ export function createInboxFeed({
         const mentions = [
           ...(await addressedRead(mentionFilter, owned.signal, pending)),
         ];
-        // Mentions of the groups the viewer is in, at parity with `#p`.
-        // Like `#p`, it reads only channels the viewer has joined (see
-        // admitted); a viewer in many groups reads them in chunks.
-        for (
-          let start = 0;
-          start < groups.length && !(closed || generation !== epoch);
-          start += MAX_GROUP_FILTER
-        )
+        // Mentions of the groups the viewer is in, at parity with `#p`: the
+        // relay resolves which groups are theirs when it reads, so every
+        // event it returns mentions them. Like `#p`, only channels the
+        // viewer has joined are admitted (see admitted).
+        if (groupMentions && !(closed || generation !== epoch))
           mentions.push(
             ...(await addressedRead(
               {
                 kinds: mentionKinds,
-                "#g": groups.slice(start, start + MAX_GROUP_FILTER),
+                "#p": [viewer],
+                "#t": MENTIONS_OF_ME,
+                since:
+                  Math.floor(Date.now() / 1000) - GROUP_MENTIONS_WINDOW_SECONDS,
                 limit: 50,
               },
               owned.signal,
-              pending,
+              (events) => {
+                groupMentions.mark(
+                  events.flatMap((event) =>
+                    event.tags.some(([name]) => name === "g") ? [event.id] : [],
+                  ),
+                );
+                pending(events);
+              },
             )),
           );
         if (closed || generation !== epoch) return;
@@ -249,33 +256,13 @@ export function createInboxFeed({
       if (controller === owned) {
         controller = undefined;
         work = undefined;
-        // Groups the viewer joined, or discovery found, during this read.
-        if (!closed && generation === epoch && newGroups()) void refresh();
       }
     });
     if (generation === epoch && controller === owned)
       publish({ status: "loading", error: undefined });
     return work;
   }
-  // The viewer's groups arrive with discovery, often after the first read,
-  // and grow as they join: a feed that has read reads their mentions then.
-  const stopGroups = channels.viewerGroups
-    ? channels.subscribeList(
-        () => {
-          if (
-            !closed &&
-            !work &&
-            requested &&
-            snapshot.status !== "idle" &&
-            newGroups()
-          )
-            void refresh();
-        },
-        { traffic: false },
-      )
-    : undefined;
   function clear(incomplete: readonly string[] = []) {
-    groupsAsked.clear();
     reactions.clear();
     epoch++;
     controller?.abort();
@@ -317,7 +304,6 @@ export function createInboxFeed({
     clear: () => clear(),
     purge: () => clear(retainedIncomplete()),
     dispose() {
-      stopGroups?.();
       reactions.dispose();
       closed = true;
       epoch++;

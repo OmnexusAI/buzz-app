@@ -365,8 +365,6 @@ it("the viewer's relay of their agent's group mention counts as the agent's, as 
   await h.profiles();
   h.lists.add("example-ci", [{ channelId: "room" }]);
   h.lists.add("example-review", [{ channelId: "room" }]).mentions("count");
-  // Live, before the viewer's groups load: it waits on them rather than
-  // passing as the viewer's own message.
   const relay = relayed(
     h,
     "room",
@@ -375,9 +373,10 @@ it("the viewer's relay of their agent's group mention counts as the agent's, as 
     [["g", "team"]],
   );
   h.emit([relay]);
-  expect(h.unread.attention("room", relay.id)).toMatchObject({
-    status: "unknown",
-    groupPending: true,
+  // Before the viewer's groups are in the channel list it passes as the
+  // viewer's own message; the group, once known, makes it the agent's.
+  expect(h.unread.attention("room", relay.id)).not.toMatchObject({
+    mentioned: true,
   });
   h.emit([
     roster(h.relay, "team", [h.viewer.pubkey], 11),

@@ -474,6 +474,8 @@ async function relayAuthority(fetch, relay, signal) {
     mentionableGroups:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-mentionable-groups"),
+    // The mentions-of-me read also returns mentions of the reader's groups.
+    mentionReaderGroups: nip11.live_mentions?.reader_groups === true,
     // NIP-AR sync: REQ with `"artifact": "current"` keeps a set current.
     artifactSync: nip11.artifacts?.sync?.version === 1,
     artifactSummaries: nip11.artifacts?.summary?.version === 1,
@@ -2173,6 +2175,7 @@ export function relayBrokerPlugin({
               directMessageAgents: currentAuthority.directMessageAgents,
               groups: currentAuthority.groups,
               mentionableGroups: currentAuthority.mentionableGroups,
+              mentionReaderGroups: currentAuthority.mentionReaderGroups,
               readState: true,
               activityApi: currentAuthority.activityApi === true,
               sidebarPreferenceWrites: true,

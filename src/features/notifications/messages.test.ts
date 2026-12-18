@@ -1160,331 +1160,6 @@ it.each([true, false])(
   },
 );
 
-it.each(
-  (["top-level", "unknown reply", "known reply", "dm"] as const).flatMap(
-    (shape) => [true, false].map((member) => [shape, member] as const),
-  ),
-)(
-  "a live message naming a group waits for the viewer's groups to load, then alerts once as they settle it, with thread alerts off (%s, member=%s)",
-  async (shape, member) => {
-    vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
-    const h = await setup(
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      false,
-      undefined,
-      true,
-    );
-    h.notifications.updatePreferences({
-      categories: {
-        ...h.notifications.snapshot().preferences.categories,
-        thread: false,
-      },
-    });
-    const roomMetadata =
-      shape === "dm"
-        ? signed(h.relay, {
-            kind: 39000,
-            content: JSON.stringify({ name: "dm", channel_type: "dm" }),
-            tags: [
-              ["d", "room"],
-              ["name", "dm"],
-              ["t", "dm"],
-            ],
-            // Newer than the stream metadata the harness starts with.
-            created_at: 1_700_000_001,
-          })
-        : metadata(h.relay, "room", "Room", 1_700_000_000, [["t", "stream"]]);
-    if (shape === "dm") h.emit([roomMetadata]);
-    // The viewer's own conversation is thread attention; someone else's,
-    // from before the window, is looked up.
-    const parent =
-      shape === "known reply"
-        ? message(h.viewer, "room", "mine", 1_779_999_990)
-        : message(h.peer, "room", "old", 1_700_000_000);
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    // Discovery's complete roster read: the room, and nothing else.
-    const base = h.query.getMockImplementation();
-    h.query.mockImplementation(async (filters, ...rest) => {
-      if (filters[0]?.ids?.includes(parent.id)) {
-        if (shape === "unknown reply") await held;
-        return [parent];
-      }
-      if (filters.some((filter) => filter.kinds?.includes(39002)))
-        return filters.flatMap((filter) =>
-          filter.kinds?.includes(39002) && !filter["#t"]
-            ? [roster(h.relay, "room", [h.viewer.pubkey])]
-            : filter.kinds?.includes(39000)
-              ? [roomMetadata]
-              : [],
-        );
-      return (await base?.(filters, ...rest)) ?? [];
-    });
-    if (shape === "known reply") h.emit([parent], "replay");
-    const reply = shape === "known reply" || shape === "unknown reply";
-    const live = message(h.peer, "room", "@team see", 1_780_000_000, [
-      ...(reply ? [["e", parent.id, "", "reply"]] : []),
-      ["g", "team"],
-    ]);
-    h.emit([live], "live");
-    await flush();
-    // Nothing alerts, by any category, before the viewer's groups load.
-    expect(h.show).not.toHaveBeenCalled();
-    if (member)
-      h.emit(
-        [
-          roster(h.relay, "team", [h.viewer.pubkey]),
-          metadata(h.relay, "team", "Team", 1_700_000_000, [
-            ["t", "group"],
-            ["handle", "team"],
-            ["mentionable"],
-          ]),
-        ],
-        "live",
-      );
-    await flush();
-    // The roster naming the viewer settles a member's mention by itself; a
-    // non-member's waits for the complete roster read.
-    if (!member) expect(h.show).not.toHaveBeenCalled();
-    h.owner.session.channels.ensureList();
-    await vi.waitFor(() =>
-      expect(h.owner.session.channels.list().rosterAsOf).toBeDefined(),
-    );
-    release();
-    await flush();
-    // A DM alerts as a direct message either way; elsewhere only a member.
-    const alerts = member || shape === "dm" ? 1 : 0;
-    if (alerts) await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
-    await flush();
-    expect(h.show).toHaveBeenCalledTimes(alerts);
-    if (member)
-      expect(h.show.mock.calls[0]?.[0].title).toContain(
-        shape === "dm" ? "direct message" : "mentioned a group",
-      );
-  },
-);
-
-it("lets a waiting group reply through as it is before its window ends when the viewer's groups never load", async () => {
-  // Half a second before the fallback is due.
-  vi.spyOn(Date, "now").mockReturnValue(1_780_000_109_500);
-  const h = await setup(
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    false,
-    undefined,
-    true,
-  );
-  // The viewer's own conversation: the reply is thread attention.
-  const parent = message(h.viewer, "room", "mine", 1_779_999_990);
-  h.emit([parent], "replay");
-  const live = message(h.peer, "room", "@team see", 1_780_000_000, [
-    ["e", parent.id, "", "reply"],
-    ["g", "team"],
-  ]);
-  h.emit([live], "live");
-  await flush();
-  expect(h.show).not.toHaveBeenCalled();
-  // Time passes the fallback point.
-  vi.spyOn(Date, "now").mockReturnValue(1_780_000_110_500);
-  // Discovery never completes; the thread alert still goes out, once.
-  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce(), {
-    timeout: 3000,
-  });
-  await flush();
-  expect(h.show).toHaveBeenCalledOnce();
-});
-
-it.each([true, false])(
-  "a mute while a group reply waits still cancels it after unmute, unless the groups make it a mention (member=%s)",
-  async (member) => {
-    vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
-    const h = await setup(
-      Promise.resolve(),
-      undefined,
-      undefined,
-      {
-        decode: async () => ({
-          sections: [],
-          assignments: {},
-          starred: [],
-          muted: [],
-        }),
-        write: async ({ muted }) => (muted ? ["room"] : []),
-      },
-      false,
-      undefined,
-      true,
-    );
-    await h.owner.session.sidebarPreferences.ensure();
-    // The viewer's own conversation: the reply is thread attention.
-    const root = message(h.viewer, "room", "root", 1_779_999_999);
-    h.emit([root], "replay");
-    const base = h.query.getMockImplementation();
-    h.query.mockImplementation(async (filters, ...rest) =>
-      filters.some((filter) => filter.kinds?.includes(39002))
-        ? filters.flatMap((filter) =>
-            filter.kinds?.includes(39002) && !filter["#t"]
-              ? [
-                  roster(h.relay, "room", [h.viewer.pubkey]),
-                  ...(member
-                    ? [roster(h.relay, "team", [h.viewer.pubkey])]
-                    : []),
-                ]
-              : filter.kinds?.includes(39000)
-                ? [
-                    metadata(h.relay, "room", "Room", 1_700_000_000, [
-                      ["t", "stream"],
-                    ]),
-                  ]
-                : [],
-          )
-        : ((await base?.(filters, ...rest)) ?? []),
-    );
-    await h.owner.session.sidebarPreferences.setMute("room", true);
-    h.emit(
-      [
-        message(h.peer, "room", "@team see", 1_780_000_000, [
-          ["e", root.id, "", "reply"],
-          ["g", "team"],
-        ]),
-      ],
-      "live",
-    );
-    await flush();
-    await h.owner.session.sidebarPreferences.setMute("room", false);
-    await flush();
-    if (member)
-      h.emit(
-        [
-          roster(h.relay, "team", [h.viewer.pubkey]),
-          metadata(h.relay, "team", "Team", 1_700_000_000, [
-            ["t", "group"],
-            ["handle", "team"],
-            ["mentionable"],
-          ]),
-        ],
-        "live",
-      );
-    h.owner.session.channels.ensureList();
-    await vi.waitFor(() =>
-      expect(h.owner.session.channels.list().rosterAsOf).toBeDefined(),
-    );
-    await flush();
-    if (member) await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
-    await flush();
-    expect(h.show).toHaveBeenCalledTimes(member ? 1 : 0);
-  },
-);
-
-it("a group-only post alerts when its roster settles it late in the live window", async () => {
-  vi.spyOn(Date, "now").mockReturnValue(1_780_000_105_000);
-  const h = await setup(
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    false,
-    undefined,
-    true,
-  );
-  h.emit(
-    [message(h.peer, "room", "@team see", 1_780_000_000, [["g", "team"]])],
-    "live",
-  );
-  await flush();
-  expect(h.show).not.toHaveBeenCalled();
-  // Past the fallback point, still inside the window.
-  vi.spyOn(Date, "now").mockReturnValue(1_780_000_115_000);
-  h.emit(
-    [
-      roster(h.relay, "team", [h.viewer.pubkey]),
-      metadata(h.relay, "team", "Team", 1_700_000_000, [
-        ["t", "group"],
-        ["handle", "team"],
-        ["mentionable"],
-      ]),
-    ],
-    "live",
-  );
-  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
-  expect(h.show.mock.calls[0]?.[0].title).toContain("mentioned a group");
-});
-
-it.each(["thread alerts off", "muted"] as const)(
-  "a late fallback that couldn't alert keeps waiting, so a late roster still alerts once (%s)",
-  async (blocked) => {
-    vi.spyOn(Date, "now").mockReturnValue(1_780_000_105_000);
-    const h = await setup(
-      Promise.resolve(),
-      undefined,
-      undefined,
-      {
-        decode: async () => ({
-          sections: [],
-          assignments: {},
-          starred: [],
-          muted: [],
-        }),
-        write: async ({ muted }) => (muted ? ["room"] : []),
-      },
-      false,
-      undefined,
-      true,
-    );
-    await h.owner.session.sidebarPreferences.ensure();
-    if (blocked === "muted")
-      await h.owner.session.sidebarPreferences.setMute("room", true);
-    else
-      h.notifications.updatePreferences({
-        categories: {
-          ...h.notifications.snapshot().preferences.categories,
-          thread: false,
-        },
-      });
-    // The viewer's own conversation: the reply is thread attention.
-    const root = message(h.viewer, "room", "root", 1_779_999_990);
-    h.emit([root], "replay");
-    h.emit(
-      [
-        message(h.peer, "room", "@team see", 1_780_000_000, [
-          ["e", root.id, "", "reply"],
-          ["g", "team"],
-        ]),
-      ],
-      "live",
-    );
-    await flush();
-    // Past the fallback point with the roster still pending.
-    vi.spyOn(Date, "now").mockReturnValue(1_780_000_111_000);
-    h.notifications.revalidate();
-    await flush();
-    expect(h.show).not.toHaveBeenCalled();
-    vi.spyOn(Date, "now").mockReturnValue(1_780_000_115_000);
-    h.emit(
-      [
-        roster(h.relay, "team", [h.viewer.pubkey]),
-        metadata(h.relay, "team", "Team", 1_700_000_000, [
-          ["t", "group"],
-          ["handle", "team"],
-          ["mentionable"],
-        ]),
-      ],
-      "live",
-    );
-    await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
-    await flush();
-    expect(h.show).toHaveBeenCalledOnce();
-    expect(h.show.mock.calls[0]?.[0].title).toContain("mentioned a group");
-  },
-);
-
 it("explicit thread choices decide reply alerts; mentions still alert", async () => {
   const saved = new Map<string, string>();
   vi.stubGlobal("localStorage", {
@@ -1833,145 +1508,6 @@ it("quieting mentions cancels an alert waiting on permission, even after countin
     expect(bodies().some((body) => body?.includes("fresh"))).toBe(true),
   );
   expect(bodies().some((body) => body?.includes("cancelled"))).toBe(false);
-});
-
-it("quieting mentions cancels an agent's group mention waiting on the roster, even after counting again", async () => {
-  const quiet = quietRoom();
-  const h = await setup(
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    false,
-    quiet.registry,
-    true,
-  );
-  quiet.count();
-  const mine = keypair();
-  h.emit([agentProfile(mine, h.viewer, "Mine")]);
-  await vi.waitFor(() =>
-    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
-  );
-  const now = Math.floor(Date.now() / 1000);
-  h.emit(
-    [message(mine, "room", "@team cancelled", now, [["g", "team"]])],
-    "live",
-  );
-  await flush();
-  quiet.quiet();
-  quiet.count();
-  await flush();
-  h.emit(
-    [
-      roster(h.relay, "team", [h.viewer.pubkey]),
-      metadata(h.relay, "team", "Team", 1_700_000_000, [
-        ["t", "group"],
-        ["handle", "team"],
-        ["mentionable"],
-      ]),
-    ],
-    "live",
-  );
-  // A fresh counted mention drains the presentation turn.
-  h.emit([h.make("@you fresh", 0, mine)], "live");
-  const bodies = () => h.show.mock.calls.map(([item]) => item.body);
-  await vi.waitFor(() =>
-    expect(bodies().some((body) => body?.includes("fresh"))).toBe(true),
-  );
-  expect(bodies().some((body) => body?.includes("cancelled"))).toBe(false);
-});
-
-it("a counted agent's group mention waits on the roster and alerts once it confirms membership", async () => {
-  const quiet = quietRoom();
-  const h = await setup(
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    false,
-    quiet.registry,
-    true,
-  );
-  quiet.count();
-  const mine = keypair();
-  h.emit([agentProfile(mine, h.viewer, "Mine")]);
-  await vi.waitFor(() =>
-    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
-  );
-  const now = Math.floor(Date.now() / 1000);
-  h.emit(
-    [message(mine, "room", "@team counted", now, [["g", "team"]])],
-    "live",
-  );
-  // Delivery runs before the roster confirms anything.
-  await flush();
-  h.notifications.revalidate();
-  await flush();
-  expect(h.show).not.toHaveBeenCalled();
-  h.emit(
-    [
-      roster(h.relay, "team", [h.viewer.pubkey]),
-      metadata(h.relay, "team", "Team", 1_700_000_000, [
-        ["t", "group"],
-        ["handle", "team"],
-        ["mentionable"],
-      ]),
-    ],
-    "live",
-  );
-  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
-  await flush();
-  expect(h.show).toHaveBeenCalledOnce();
-  expect(h.show.mock.calls[0]?.[0].body).toContain("counted");
-});
-
-it("the viewer's relay of their agent's group reply opens its thread once the roster confirms it", async () => {
-  const quiet = quietRoom();
-  const h = await setup(
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    false,
-    quiet.registry,
-    true,
-  );
-  quiet.count();
-  const mine = keypair();
-  h.emit([agentProfile(mine, h.viewer, "Mine")]);
-  await vi.waitFor(() =>
-    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
-  );
-  const now = Math.floor(Date.now() / 1000);
-  const root = message(h.peer, "room", "topic", now - 5);
-  h.emit([root], "replay");
-  h.emit(
-    [
-      message(h.viewer, "room", "@team relayed reply", now, [
-        ["e", root.id, "", "reply"],
-        ["g", "team"],
-        ["relayed-from", mine.pubkey],
-      ]),
-    ],
-    "live",
-  );
-  await flush();
-  h.emit(
-    [
-      roster(h.relay, "team", [h.viewer.pubkey]),
-      metadata(h.relay, "team", "Team", 1_700_000_000, [
-        ["t", "group"],
-        ["handle", "team"],
-        ["mentionable"],
-      ]),
-    ],
-    "live",
-  );
-  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
-  h.click();
-  expect(h.navigation.navigation.snapshot().entry.target).toMatchObject({
-    threadRootId: root.id,
-  });
 });
 
 it("quieting mentions cancels an alert waiting on its agent's Solo publish, even after counting again", async () => {
@@ -2361,4 +1897,70 @@ it("drops a waiting alert once its sender's profile says another person's agent"
   await flush();
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(h.show).not.toHaveBeenCalled();
+});
+
+it("alerts a live post naming a group the viewer is in as a mention through that group", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_005_000);
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    true,
+  );
+  // The viewer's groups are already in the channel list.
+  h.emit(
+    [
+      roster(h.relay, "team", [h.viewer.pubkey]),
+      metadata(h.relay, "team", "Team", 1_700_000_000, [
+        ["t", "group"],
+        ["handle", "team"],
+        ["mentionable"],
+      ]),
+    ],
+    "live",
+  );
+  await flush();
+  h.emit(
+    [message(h.peer, "room", "@team see", 1_780_000_000, [["g", "team"]])],
+    "live",
+  );
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].title).toContain("mentioned a group");
+});
+
+it("doesn't alert a live post naming a group the viewer isn't in as a mention", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_005_000);
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    true,
+  );
+  h.emit(
+    [
+      roster(h.relay, "team", [h.peer.pubkey]),
+      metadata(h.relay, "team", "Team", 1_700_000_000, [
+        ["t", "group"],
+        ["handle", "team"],
+        ["mentionable"],
+      ]),
+    ],
+    "live",
+  );
+  await flush();
+  h.emit(
+    [message(h.peer, "room", "@team see", 1_780_000_000, [["g", "team"]])],
+    "live",
+  );
+  await flush();
+  await flush();
+  expect(
+    h.show.mock.calls.some(([item]) => item.title.includes("mentioned")),
+  ).toBe(false);
 });

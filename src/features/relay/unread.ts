@@ -158,9 +158,6 @@ export function rowUnread(
   );
 }
 
-/** How old a live message may be and still alert. */
-export const LIVE_ALERT_WINDOW_SECONDS = 120;
-
 export type MessageAttention = Readonly<{
   status: "unknown" | "ineligible" | "eligible";
   category?: "mention" | "direct" | "thread";
@@ -177,10 +174,6 @@ export type MessageAttention = Readonly<{
    * viewer relayed it for an agent whose attestation may still verify, which
    * would make it that agent's counted mention. */
   pending?: boolean;
-  /** A group the event names hasn't loaded yet, and nothing else mentions
-   * the viewer: once the group's roster arrives it may be a mention, whatever
-   * category it has now. Holds only within a live alert's window. */
-  groupPending?: true;
   unread: boolean;
   viewing: boolean;
   /** This device marked the message unread (`markUnreadLocal`), whatever the
@@ -600,6 +593,7 @@ export function createUnread({
   notify = (listener) => listener(),
   follows = memoryThreadFollows(),
   incrementalInbox = true,
+  relayMentioned,
 }: {
   reads: ReturnType<typeof createReadState>;
   channels: ChannelQueries;
@@ -615,6 +609,10 @@ export function createUnread({
   follows?: ThreadFollowStorage;
   /** Off, every Inbox projection rebuilds all channels. */
   incrementalInbox?: boolean;
+  /** The relay's mentions-of-me read returned this event: one that names a
+   * group mentions the viewer by construction, whatever the channel list
+   * holds. */
+  relayMentioned?: (eventId: string) => boolean;
 }) {
   let closed = false,
     epoch = 0;
@@ -1173,31 +1171,21 @@ export function createUnread({
    * mentionable groups, so the tag itself needs no further gate. */
   function inMentionedGroup(event: RelayEvent): boolean {
     // Only where the relay advertises group mentions (the store offers
-    // viewerGroups only then): elsewhere a g tag is just a tag. The viewer's
-    // own messages are settled where `p` mentions are, so their agent's
-    // relayed mention still counts.
+    // viewerGroups only then): elsewhere a g tag is just a tag. Inside an
+    // ordinary channel read the groups already in the channel list decide
+    // it; the relay's mentions read returns group mentions by construction.
+    // The viewer's own messages are settled where `p` mentions are, so their
+    // agent's relayed mention still counts.
     if (!channels.viewerGroups) return false;
+    const named = event.tags.some(
+      (tag) => tag.length === 2 && tag[0] === "g" && !!tag[1],
+    );
+    if (named && relayMentioned?.(event.id)) return true;
     return event.tags.some((tag) => {
       if (tag.length !== 2 || tag[0] !== "g" || !tag[1]) return false;
       const group = channels.get?.(tag[1]);
       return group?.channelType === "group" && !!group.viewerMembership?.joined;
     });
-  }
-  /** A live event names a group before the viewer's groups have loaded:
-   * until a complete roster read commits with a complete scan of the
-   * viewer's group rosters, whether it mentions the viewer is unknown. After
-   * that, a group the viewer isn't in is known not to be theirs. */
-  function groupUnsettled(event: RelayEvent): boolean {
-    if (!channels.viewerGroups) return false;
-    if (Date.now() / 1000 - event.created_at > LIVE_ALERT_WINDOW_SECONDS)
-      return false;
-    const settled =
-      channels.list().rosterAsOf !== undefined &&
-      (channels.viewerGroupsSettled?.() ?? true);
-    return (
-      !settled &&
-      event.tags.some((tag) => tag.length === 2 && tag[0] === "g" && !!tag[1])
-    );
   }
   function markReferenced(event: RelayEvent) {
     for (const [name, id] of event.tags)
@@ -1756,24 +1744,6 @@ export function createUnread({
         viewing: false,
       });
     }
-    // The viewer's relay of an agent that names a group not loaded yet may
-    // become that agent's counted mention: it waits on the groups too.
-    if (
-      entry &&
-      !entry.quiet &&
-      !entry.mentioned &&
-      entry.event.pubkey === viewer &&
-      sentEvent(entry.event, quietRoot).relayedFrom &&
-      groupUnsettled(entry.event)
-    )
-      return Object.freeze({
-        status: "unknown",
-        groupPending: true,
-        ...(entry.rootId ? { rootId: entry.rootId } : {}),
-        ...(entry.parentId ? { reply: true as const } : {}),
-        unread: false,
-        viewing: false,
-      });
     if (!entry || entry.quiet || selfAuthored(entry))
       return Object.freeze({
         status: "ineligible",
@@ -1788,9 +1758,6 @@ export function createUnread({
     // ineligible to thread attention, but its unread state never waits.
     const open = undecided(entry, dm);
     if (open) want(entry, dm);
-    // A live message can name a group before the viewer's group rosters
-    // arrive; the roster decides whether it mentions them.
-    const groupPending = !entry.mentioned && groupUnsettled(event);
     const pending =
       open &&
       lookups.get(conversationKey(channelId, entry.parentId ?? ""))?.done ===
@@ -1817,7 +1784,6 @@ export function createUnread({
           : "ineligible",
       ...(kind ? { category: kind } : {}),
       ...(pending ? { pending: true } : {}),
-      ...(groupPending ? { groupPending: true as const } : {}),
       ...(entry.mentioned && (!entry.agentQuiet || kind)
         ? { mentioned: true, ...(entry.viaGroup ? { viaGroup: true } : {}) }
         : {}),

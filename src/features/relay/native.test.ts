@@ -320,6 +320,20 @@ it.each([
   },
 );
 it.each([
+  [{}, undefined],
+  [{ live_mentions: {} }, undefined],
+  [{ live_mentions: { reader_groups: "true" } }, undefined],
+  [{ live_mentions: { reader_groups: true } }, true],
+])(
+  "reads mentions of the reader's groups only where NIP-11 live_mentions.reader_groups is true: %o",
+  async (extensions, expected) => {
+    discovery = extensions;
+    expect((await connectNativeTransport(community)).mentionReaderGroups).toBe(
+      expected,
+    );
+  },
+);
+it.each([
   {},
   { supported_extensions: ["nip-cl"] },
   { supported_extensions: "nip-ar" },

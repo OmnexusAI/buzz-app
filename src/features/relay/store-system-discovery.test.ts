@@ -296,65 +296,6 @@ it("keeps a confirmed system channel's saved history when a full pass completes"
   }
 });
 
-it("counts the viewer's groups as loaded only once a group scan's rosters apply, never after a failed scan", async () => {
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const owner = createRelaySession({
-    ...wire.transport,
-    channelIdentity: true,
-    groups: true,
-    mentionableGroups: true,
-  });
-  const channels = owner.session.channels;
-  /** One pass: the channel roster completes whatever the group read does. */
-  async function pass(groupScan: "fail" | "succeed" | "hold") {
-    const before = channels.list().rosterAsOf;
-    const { systemRead, groupRead } = await optInReads(wire);
-    if (groupScan === "fail") groupRead.fail(new Error("Group scan failed"));
-    else if (groupScan === "succeed") groupRead.respond([]);
-    systemRead.respond([]);
-    await vi.waitFor(() => expect(wire.pending).toHaveLength(1));
-    wire.next().respond([roster(relay, other, [viewer.pubkey])]);
-    await vi.waitFor(() => {
-      for (const request of wire.pending.splice(0))
-        request.respond(
-          (request.filters[0]?.["#d"] ?? []).map((id) =>
-            metadata(relay, id, "Existing", undefined, [["public"]]),
-          ),
-        );
-      expect(channels.list().rosterAsOf).toBeDefined();
-      expect(channels.list().rosterAsOf).not.toBe(before);
-    });
-    return groupRead;
-  }
-  try {
-    channels.ensureList();
-    await pass("fail");
-    expect(channels.viewerGroupsSettled?.()).toBe(false);
-    // A scan still out when the list is ready settles nothing until its
-    // rosters come back and apply.
-    channels.refreshList?.();
-    const held = await pass("hold");
-    expect(channels.viewerGroupsSettled?.()).toBe(false);
-    // An empty late scan changes no channel, but the list still publishes, so
-    // messages waiting on the viewer's groups check again.
-    let settledOnPublish = false;
-    const stop = channels.subscribeList(() => {
-      if (channels.viewerGroupsSettled?.()) settledOnPublish = true;
-    });
-    await vi.waitFor(() => {
-      // A pass's own revocation can retire the first group read; the one read
-      // again answers then.
-      for (const request of wire.pending.splice(0)) request.respond([]);
-      if (!held.signal?.aborted) held.respond([]);
-      expect(channels.viewerGroupsSettled?.()).toBe(true);
-    });
-    stop();
-    expect(settledOnPublish).toBe(true);
-  } finally {
-    owner.dispose();
-  }
-});
-
 it("keeps a group the viewer is in readable across full passes, never listed", async () => {
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   const owner = createRelaySession({
@@ -763,7 +704,6 @@ describe("a group scan the list didn't wait for", () => {
       late.respond([]);
       await vi.waitFor(() => expect(joined()).toBe(false));
       expect(channels.viewerGroups?.()).not.toContain(groupA);
-      expect(channels.viewerGroupsSettled?.()).toBe(true);
     } finally {
       owner.dispose();
     }
