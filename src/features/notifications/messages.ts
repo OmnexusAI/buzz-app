@@ -175,6 +175,17 @@ export function bindMessageNotifications(
         // attention; admission waits until the lookup decides it.
         const category =
           attention.category ?? (attention.pending ? "thread" : undefined);
+        // The category as it stands at each check and at submission: a reply
+        // first seen as thread attention becomes a mention when the live
+        // mentions subscription shows it names a group the viewer is in, and
+        // its one alert follows that.
+        const current = () => {
+          const now = owned.unread.attention(
+            message.channelId,
+            message.messageId,
+          );
+          return now.category ?? (now.pending ? "thread" : category);
+        };
         const soloReply =
           category === "mention"
             ? localSoloAgentReply(
@@ -212,7 +223,7 @@ export function bindMessageNotifications(
           ? () => "person" as const
           : () => check(author());
         void notifications.admit(
-          category,
+          current,
           labels[category],
           {
             sourceKey: message.messageId,
@@ -309,7 +320,7 @@ export function bindMessageNotifications(
             const whileViewing =
               notifications.snapshot().preferences.notifyWhileViewing;
             if (
-              (!attention.pending && attention.category !== category) ||
+              (!attention.pending && attention.category === undefined) ||
               (!whileViewing && attention.viewing)
             )
               return false;
@@ -329,7 +340,7 @@ export function bindMessageNotifications(
           () =>
             messageNotificationText(
               message,
-              category,
+              current() ?? category,
               owned.channels
                 .list()
                 .channels.find((item) => item.id === message.channelId),

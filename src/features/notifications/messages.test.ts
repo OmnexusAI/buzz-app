@@ -1990,3 +1990,33 @@ it("alerts a group mention the live mentions subscription delivers before the vi
   await flush();
   expect(h.show).toHaveBeenCalledOnce();
 });
+
+it("alerts a reply in the viewer's thread once, as a group mention, when the mentions copy follows the channel's own", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_005_000);
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    true,
+  );
+  // The viewer's own conversation, so a reply is thread attention.
+  const parent = message(h.viewer, "room", "mine", 1_779_999_990);
+  h.emit([parent], "replay");
+  await flush();
+  const reply = message(h.peer, "room", "@team see", 1_780_000_000, [
+    ["e", parent.id, "", "reply"],
+    ["g", "33333333-3333-4333-8333-333333333333"],
+  ]);
+  // Cold start: the channel's copy is a thread reply, admitted as one; the
+  // mentions subscription's copy, before that alert is shown, shows it names
+  // a group the viewer is in.
+  h.emit([reply], "live");
+  h.emit([reply], "live", "room", true);
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].title).toContain("mentioned a group");
+  await flush();
+  expect(h.show).toHaveBeenCalledOnce();
+});
