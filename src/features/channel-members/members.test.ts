@@ -350,6 +350,18 @@ it("reads an addition the relay stored for a membership authority as requested",
     expect.objectContaining({ acknowledged: true }),
   ]);
 });
+it("publishes a fresh Add after the authority declined a stored one, instead of rereading its reply", async () => {
+  const t = setup();
+  await t.ready();
+  t.setApply(false);
+  t.setReceipt("pending: waiting for the membership authority");
+  await expect(t.managedAdd()).resolves.toBe("requested");
+  // The authority declined: the roster is unchanged, and the person is added
+  // again, which the relay now refuses.
+  t.setFail("Invitation denied");
+  await expect(t.managedAdd()).rejects.toThrow("Invitation denied");
+  expect(t.publish).toHaveBeenCalledTimes(2);
+});
 it.each(["roster read", "local ack"])(
   "keeps an addition the relay stored for a membership authority as requested when its %s fails",
   async (failing) => {

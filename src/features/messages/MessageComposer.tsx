@@ -1674,16 +1674,19 @@ function Composer({
     names: readonly string[];
   }>();
   // One receipt per send: every step of it adds to the same names.
-  const noteRequested = (names: readonly string[]) =>
-    setRequestedNames((current) => ({
-      channelId,
-      names: [
+  const noteRequested = (
+    names: readonly string[],
+    confirmed: readonly string[] = [],
+  ) =>
+    setRequestedNames((current) => {
+      const kept = [
         ...new Set([
           ...(current?.channelId === channelId ? current.names : []),
           ...names,
         ]),
-      ],
-    }));
+      ].filter((name) => !confirmed.includes(name));
+      return kept.length ? { channelId, names: kept } : undefined;
+    });
   const bringing = useBringAgents(
     session,
     agents,

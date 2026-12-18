@@ -52,8 +52,12 @@ export function useBringAgents(
   agents: Agents | undefined,
   channelId: string,
   restoreFocus: () => void,
-  /** Names whose addition the channel's membership authority has yet to decide. */
-  onRequested: (names: readonly string[]) => void,
+  /** Names whose addition the channel's membership authority has yet to decide,
+   * and names a retry has since confirmed, which are no longer asked for. */
+  onRequested: (
+    names: readonly string[],
+    confirmed?: readonly string[],
+  ) => void,
 ) {
   const [pending, setPending] = useState<Pending>();
   const working = useRef(false);
@@ -119,6 +123,7 @@ export function useBringAgents(
       } else {
         // Requested together, so they go to the relay together.
         const requested: string[] = [];
+        const confirmed: string[] = [];
         const results = await Promise.allSettled(
           adding.map((key) =>
             session.memberAdditions.add(channelId, key).then((outcome) => {
@@ -126,14 +131,24 @@ export function useBringAgents(
               if (outcome === "requested") {
                 requested.push(key);
                 asked.add(key);
-              } else added.add(key);
+              } else {
+                added.add(key);
+                // An earlier try's request that the authority has since
+                // applied is a member now, and notified as one.
+                if (asked.delete(key)) confirmed.push(key);
+              }
             }),
           ),
         );
         const named = request.agents
           .filter((agent) => requested.includes(agent.pubkey))
           .map((agent) => agent.name);
-        if (named.length) onRequested(named);
+        const nameOf = (keys: readonly string[]) =>
+          request.agents
+            .filter((agent) => keys.includes(agent.pubkey))
+            .map((agent) => agent.name);
+        if (named.length || confirmed.length)
+          onRequested(named, nameOf(confirmed));
         const failed = results.find((result) => result.status === "rejected");
         if (failed) throw failed.reason;
       }

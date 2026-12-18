@@ -396,7 +396,14 @@ async function addOneMember(
     if (stored && !(verified && channel()?.members?.includes(pubkey))) {
       // The authority's list shows the person once applied. A receipt that
       // stays is finished by the next Add, never published again.
-      await outbox.acknowledge(id).catch(() => {});
+      const acknowledged = await outbox.acknowledge(id).then(
+        () => true,
+        () => false,
+      );
+      // A finished request is not this person's receipt any more: if the
+      // authority declines it, the next explicit Add must publish anew
+      // rather than reread this reply.
+      if (acknowledged) delete intent.id;
       return "requested";
     }
     if (!channel()?.members?.includes(pubkey))
