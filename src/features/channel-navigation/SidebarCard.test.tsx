@@ -2474,6 +2474,7 @@ it("scopes unread markers, hover activity, and Next unread to each thread while 
     inboxFeed: {
       snapshot: () => settledInboxFeed,
       subscribe: () => () => {},
+      settle: async () => {},
     },
     profiles: {
       ...baseHost.session.profiles,
