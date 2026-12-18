@@ -277,6 +277,53 @@ it("checks only rows new to the safety net on later ticks, leaving settled rows 
   await tick([seen]);
   expect(overlayIds()).toContain(seen.id);
 });
+it("checks a settled row again once unread evicts it, guarding its preview until then", async () => {
+  const h = setup(false, true);
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  const seen = message(h.alice, "room", "@team seen", 25, [
+    ["g", "33333333-3333-4333-8333-333333333333"],
+  ]);
+  const overlayIds = () =>
+    h.query.mock.calls.flatMap(([filters]) =>
+      filters.flatMap((filter) => filter["#e"] ?? []),
+    );
+  const tick = async (events: RelayEvent[]) => {
+    const work = h.session.inboxFeed.readMentions();
+    await vi.waitFor(() =>
+      expect(h.calls.some((call) => call.filters[0]?.["#t"])).toBe(true),
+    );
+    const index = h.calls.findIndex((call) => call.filters[0]?.["#t"]);
+    h.calls.splice(index, 1)[0]?.pending.resolve(events);
+    await work;
+  };
+  await tick([seen]);
+  expect(h.session.inboxFeed.snapshot().incomplete).toEqual([]);
+  // Newer ordinary traffic in the channel evicts the settled row, and with
+  // it anything learned about its edits.
+  h.live.receive(
+    Array.from({ length: 140 }, (_, i) =>
+      message(
+        h.alice,
+        "room",
+        `ordinary ${i} ${"x".repeat(64 * 1024)}`,
+        100 + i,
+      ),
+    ),
+  );
+  await flush();
+  expect(h.session.unread.attention("room", seen.id).mentioned).toBeFalsy();
+  h.query.mockClear();
+  const updates: string[][] = [];
+  h.session.inboxFeed.subscribe(() =>
+    updates.push([...h.session.inboxFeed.snapshot().incomplete]),
+  );
+  // The next tick admits the original again: it waits on its checks, which
+  // run again, and then settles.
+  await tick([seen]);
+  expect(updates.flat()).toContain(seen.id);
+  expect(overlayIds()).toContain(seen.id);
+  expect(h.session.inboxFeed.snapshot().incomplete).toEqual([]);
+});
 it("drops Activity's read queued behind a safety-net read when the connection drops, and reconnect honors it", async () => {
   const h = setup(false, true);
   h.admit([h.viewer.pubkey, h.alice.pubkey]);
@@ -357,26 +404,28 @@ it("runs Activity's full read after a safety-net read in flight, which settles i
     incomplete: [],
   });
 });
-it("cancels a safety-net read waiting on its retry when the connection drops, leaving its rows waiting", async () => {
+it("cancels a safety-net read waiting on its retry when the connection drops", async () => {
   const h = setup(false, true);
   h.admit([h.viewer.pubkey, h.alice.pubkey]);
-  void h.session.inboxFeed.readMentions();
-  const mentionReads = () => h.calls.filter((call) => call.filters[0]?.["#t"]);
-  await vi.waitFor(() => expect(mentionReads()).toHaveLength(1));
-  const read = mentionReads()[0];
-  // The connection drops: the job's read is cancelled like any other.
-  h.session.inboxFeed.stale();
-  await flush();
-  const dropped = message(h.alice, "room", "@team dropped", 25, [
-    ["g", "33333333-3333-4333-8333-333333333333"],
-  ]);
-  read?.pending.resolve([dropped]);
-  await flush();
-  // Nothing it returns lands outside the feed's checks.
-  expect(h.session.unread.attention("room", dropped.id)).not.toMatchObject({
-    mentioned: true,
-  });
-  expect(h.session.inboxFeed.snapshot().status).toBe("idle");
+  vi.useFakeTimers();
+  try {
+    const mentionReads = () =>
+      h.query.mock.calls.filter(([filters]) => filters[0]?.["#t"]);
+    const tick = h.session.inboxFeed.readMentions();
+    await vi.waitFor(() => expect(h.calls).toHaveLength(1));
+    // The first read fails transiently, so the job waits to retry.
+    h.calls.splice(0, 1)[0]?.pending.reject(new TypeError("offline"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mentionReads()).toHaveLength(1);
+    // The connection drops during that wait: the retry never starts.
+    h.session.inboxFeed.stale();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await tick;
+    expect(mentionReads()).toHaveLength(1);
+    expect(h.session.inboxFeed.snapshot().status).toBe("idle");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 it("folds a safety-net tick into Activity's full read already in flight", async () => {
   const h = setup(false, true);

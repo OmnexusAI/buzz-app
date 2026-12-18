@@ -201,7 +201,9 @@ export function createInboxFeed({
   let workScope: Scope | undefined;
   /** Rows a pass has checked since the feed was last cleared. Outside
    * Activity's full read, the safety net checks only rows new to it, so a
-   * steady tick is one mentions read plus overlays for what's new. */
+   * steady tick is one mentions read plus overlays for what's new. A check
+   * counts only while unread still holds the row and what it learned: a row
+   * unread evicted comes back as its original, so it is checked again. */
   const checkedIds = new Set<string>();
   const noteChecked = (ids: Iterable<string>) => {
     for (const id of ids) {
@@ -235,11 +237,17 @@ export function createInboxFeed({
     // the old body before its stored overlays are checked again.
     work = (async () => {
       try {
+        // Decided before admission, while unread still shows what it holds.
+        const reused = new Set<string>();
         const pending = (events: readonly RelayEvent[]) => {
           if (closed || generation !== epoch || owned.signal.aborted) return;
+          if (!full)
+            for (const event of events)
+              if (checkedIds.has(event.id) && retainedEvent(event.id))
+                reused.add(event.id);
           const ids = project(events)
             .map((event) => event.id)
-            .filter((id) => full || !checkedIds.has(id));
+            .filter((id) => !reused.has(id));
           if (ids.length)
             publish({
               incomplete: freezeArray([
@@ -275,7 +283,7 @@ export function createInboxFeed({
             ...snapshot.incomplete,
             ...project(mentions)
               .map((event) => event.id)
-              .filter((id) => full || !checkedIds.has(id)),
+              .filter((id) => !reused.has(id)),
           ]),
         ];
         const updates = await overlays(targets, [40003, 5, 9005], owned.signal);

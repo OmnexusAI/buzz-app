@@ -602,12 +602,25 @@ test("opening activity starts the checks its mention and its thread's latest rep
     coverage: "observed",
     freshness: "observed",
   };
-  // Both were recovered by the safety net and wait on their checks.
-  const waiting: InboxFeedSnapshot = {
+  // Both were recovered by the safety net and wait on their checks, which
+  // the feed holds open until released.
+  let feedSnapshot: InboxFeedSnapshot = {
     status: "idle",
     incomplete: ["mention", "reply"],
   };
-  const settle = vi.fn(async (_ids: readonly string[]) => {});
+  const listeners = new Set<() => void>();
+  let release!: () => void;
+  const checks = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const settle = vi.fn(async (ids: readonly string[]) => {
+    await checks;
+    feedSnapshot = {
+      ...feedSnapshot,
+      incomplete: feedSnapshot.incomplete.filter((id) => !ids.includes(id)),
+    };
+    for (const listener of listeners) listener();
+  });
   const profiles = new Map([["sam", { name: "Sam" }]]);
   const session = {
     agentChoices: { snapshot: () => ({ identities: [] }) },
@@ -627,8 +640,11 @@ test("opening activity starts the checks its mention and its thread's latest rep
       ensure: async () => {},
     },
     inboxFeed: {
-      snapshot: () => waiting,
-      subscribe: () => () => {},
+      snapshot: () => feedSnapshot,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
       settle,
     },
   } as unknown as RelaySession;
@@ -647,10 +663,19 @@ test("opening activity starts the checks its mention and its thread's latest rep
   const popup = await screen.findByRole("dialog", {
     name: "Activity in Studio",
   });
+  // While the checks run, neither row shows its unchecked body.
   await waitFor(() => expect(settle).toHaveBeenCalled());
-  expect(settle.mock.lastCall?.[0]).toEqual(["mention", "reply"]);
   expect(popup).not.toHaveTextContent("original reply body");
   expect(popup).not.toHaveTextContent("@team mention body");
+  // Once they settle, both previews update, with Activity never opened.
+  await act(async () => {
+    release();
+    await checks;
+  });
+  await waitFor(() => {
+    expect(popup).toHaveTextContent("original reply body");
+    expect(popup).toHaveTextContent("@team mention body");
+  });
 });
 
 test("working agents open their thread when linked, otherwise the conversation", async () => {
