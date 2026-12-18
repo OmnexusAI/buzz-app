@@ -346,11 +346,14 @@ export function bindMessageNotifications(
             }
             const whileViewing =
               notifications.snapshot().preferences.notifyWhileViewing;
-            if (
-              (!attention.pending && attention.category === undefined) ||
-              (!whileViewing && attention.viewing)
-            )
+            // No category, as for a reply a lookup found no root for: not a
+            // mention now, so a later copy that is one may alert.
+            if (!attention.pending && attention.category === undefined) {
+              if (!attention.mentioned && !submitted)
+                suppressNonMention(message.messageId);
               return false;
+            }
+            if (!whileViewing && attention.viewing) return false;
             if (
               sync.status === "loading" ||
               sync.status === "error" ||

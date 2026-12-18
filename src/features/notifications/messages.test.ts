@@ -2111,51 +2111,54 @@ it("doesn't alert again as a mention a thread alert already submitted when a mut
   expect(h.show).toHaveBeenCalledOnce();
 });
 
-it("alerts once as a group mention a reply whose pending thread candidate the lookup made ineligible, when the mentions copy follows", async () => {
-  vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
-  const h = await setup(
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    false,
-    undefined,
-    true,
-  );
-  // Someone else's thread from before the window, which the viewer doesn't follow.
-  const parent = message(h.peer, "room", "old", 1_700_000_000);
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const base = h.query.getMockImplementation();
-  h.query.mockImplementation(async (filters, ...rest) => {
-    if (filters[0]?.ids?.includes(parent.id)) {
-      await held;
-      return [parent];
-    }
-    return (await base?.(filters, ...rest)) ?? [];
-  });
-  const reply = message(h.peer, "room", "@team answer", 1_780_000_000, [
-    ["e", parent.id, "", "reply"],
-    ["g", "33333333-3333-4333-8333-333333333333"],
-  ]);
-  // The channel copy, its group unknown, waits on its conversation lookup.
-  h.emit([reply], "live");
-  await flush();
-  expect(h.owner.session.unread.attention("room", reply.id)).toMatchObject({
-    pending: true,
-  });
-  release();
-  await vi.waitFor(() =>
-    expect(
-      h.owner.session.unread.attention("room", reply.id).pending,
-    ).toBeUndefined(),
-  );
-  await flush();
-  expect(h.show).not.toHaveBeenCalled();
-  // The mentions copy shows it names a group the viewer is in.
-  h.emit([reply], "live", "room", true);
-  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
-  expect(h.show.mock.calls[0]?.[0].title).toContain("mentioned a group");
-});
+it.each([true, false])(
+  "alerts once as a group mention a reply whose pending thread candidate its lookup dropped, when the mentions copy follows (root found=%s)",
+  async (found) => {
+    vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+    const h = await setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      true,
+    );
+    // Someone else's thread from before the window, which the viewer doesn't follow.
+    const parent = message(h.peer, "room", "old", 1_700_000_000);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const base = h.query.getMockImplementation();
+    h.query.mockImplementation(async (filters, ...rest) => {
+      if (filters[0]?.ids?.includes(parent.id)) {
+        await held;
+        return found ? [parent] : [];
+      }
+      return (await base?.(filters, ...rest)) ?? [];
+    });
+    const reply = message(h.peer, "room", "@team answer", 1_780_000_000, [
+      ["e", parent.id, "", "reply"],
+      ["g", "33333333-3333-4333-8333-333333333333"],
+    ]);
+    // The channel copy, its group unknown, waits on its conversation lookup.
+    h.emit([reply], "live");
+    await flush();
+    expect(h.owner.session.unread.attention("room", reply.id)).toMatchObject({
+      pending: true,
+    });
+    release();
+    await vi.waitFor(() =>
+      expect(
+        h.owner.session.unread.attention("room", reply.id).pending,
+      ).toBeUndefined(),
+    );
+    await flush();
+    expect(h.show).not.toHaveBeenCalled();
+    // The mentions copy shows it names a group the viewer is in.
+    h.emit([reply], "live", "room", true);
+    await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+    expect(h.show.mock.calls[0]?.[0].title).toContain("mentioned a group");
+  },
+);
