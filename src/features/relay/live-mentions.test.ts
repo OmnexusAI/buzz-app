@@ -86,24 +86,48 @@ const mentionRequests = (socket: Socket) =>
 
 it.each([
   [{}, undefined],
-  [
-    {
-      supported_extensions: ["buzz-live-mentions"],
-      live_mentions: { kinds: [9, 40003] },
-    },
-    undefined,
-  ],
+  // The pinned shape, but without the extension.
   [
     {
       supported_extensions: [],
-      live_mentions: { kinds: [9], reader_groups: true },
+      live_mentions: {
+        reader_groups: {
+          marker: { tag: "t", value: "buzz:mentions-groups" },
+          kinds: [9, 40002, 40003, 45001, 45003],
+        },
+      },
+    },
+    undefined,
+  ],
+  // An older flag shape, or the wrong marker.
+  [
+    {
+      supported_extensions: ["buzz-live-mentions"],
+      live_mentions: { kinds: [9, 40002], reader_groups: true },
     },
     undefined,
   ],
   [
     {
       supported_extensions: ["buzz-live-mentions"],
-      live_mentions: { kinds: [9, 40002, 40003], reader_groups: true },
+      live_mentions: {
+        reader_groups: {
+          marker: { tag: "t", value: "buzz:mentions" },
+          kinds: [9, 40002],
+        },
+      },
+    },
+    undefined,
+  ],
+  [
+    {
+      supported_extensions: ["buzz-live-mentions"],
+      live_mentions: {
+        reader_groups: {
+          marker: { tag: "t", value: "buzz:mentions-groups" },
+          kinds: [9, 40002, 40003, 45001, 45003],
+        },
+      },
     },
     [9, 40002],
   ],

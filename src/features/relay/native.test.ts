@@ -321,11 +321,42 @@ it.each([
 );
 it.each([
   [{}, undefined],
-  [{ live_mentions: {} }, undefined],
-  [{ live_mentions: { reader_groups: "true" } }, undefined],
-  [{ live_mentions: { reader_groups: true } }, true],
+  [
+    { supported_extensions: ["buzz-live-mentions"], live_mentions: {} },
+    undefined,
+  ],
+  [
+    {
+      supported_extensions: ["buzz-live-mentions"],
+      live_mentions: { reader_groups: true },
+    },
+    undefined,
+  ],
+  [
+    {
+      live_mentions: {
+        reader_groups: {
+          marker: { tag: "t", value: "buzz:mentions-groups" },
+          kinds: [9, 40002, 40003, 45001, 45003],
+        },
+      },
+    },
+    undefined,
+  ],
+  [
+    {
+      supported_extensions: ["buzz-live-mentions"],
+      live_mentions: {
+        reader_groups: {
+          marker: { tag: "t", value: "buzz:mentions-groups" },
+          kinds: [9, 40002, 40003, 45001, 45003],
+        },
+      },
+    },
+    true,
+  ],
 ])(
-  "reads mentions of the reader's groups only where NIP-11 live_mentions.reader_groups is true: %o",
+  "reads mentions of the reader's groups only where NIP-11 advertises buzz-live-mentions with live_mentions.reader_groups: %o",
   async (extensions, expected) => {
     discovery = extensions;
     expect((await connectNativeTransport(community)).mentionReaderGroups).toBe(

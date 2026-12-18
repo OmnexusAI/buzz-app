@@ -477,7 +477,7 @@ async function relayAuthority(fetch, relay, signal) {
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-mentionable-groups"),
     // The mentions-of-me read also returns mentions of the reader's groups.
-    mentionReaderGroups: nip11.live_mentions?.reader_groups === true,
+    mentionReaderGroups: !!liveMentionKinds(nip11),
     // NIP-AR sync: REQ with `"artifact": "current"` keeps a set current.
     artifactSync: nip11.artifacts?.sync?.version === 1,
     artifactSummaries: nip11.artifacts?.summary?.version === 1,

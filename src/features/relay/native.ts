@@ -549,11 +549,7 @@ export async function connectNativeTransport(
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-mentionable-groups");
   // The mentions-of-me read also returns mentions of the reader's groups.
-  const liveMentions = info.live_mentions;
-  const mentionReaderGroups =
-    !!liveMentions &&
-    typeof liveMentions === "object" &&
-    (liveMentions as Record<string, unknown>).reader_groups === true;
+  const mentionReaderGroups = !!liveMentionKinds(info);
   const artifactSupport =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("nip-ar");

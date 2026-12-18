@@ -115,9 +115,12 @@ export const OBSERVER_SKEW_SECS = 300;
 /** The marker pair of a live mentions-of-me subscription that also carries
  * mentions of the reader's groups (NIP-LM with Mentionable groups r6). */
 export const LIVE_MENTIONS_MARKER = ["buzz:mentions", "buzz:mentions-groups"];
-/** Message kinds a live mentions-of-me subscription asks for: where the relay
- * serves NIP-LM and resolves the reader's groups (`live_mentions.reader_groups`),
- * the chat and forum kinds it lists. Otherwise none, and no subscription. */
+/** Message kinds for reading mentions of the reader's groups, where the relay
+ * serves them: NIP-11 lists `buzz-live-mentions`, and `live_mentions` carries
+ * `reader_groups` with the `buzz:mentions-groups` marker and its kinds, which
+ * the relay sends only while group mentions are switched on. The chat and
+ * forum kinds the app reads that it lists; otherwise undefined, and the app
+ * reads no group mentions through the relay. */
 export function liveMentionKinds(
   info: Record<string, unknown>,
 ): readonly number[] | undefined {
@@ -126,14 +129,22 @@ export function liveMentionKinds(
     !info.supported_extensions.includes("buzz-live-mentions")
   )
     return undefined;
-  const descriptor = info.live_mentions as
-    | { reader_groups?: unknown; kinds?: unknown }
-    | undefined;
-  if (descriptor?.reader_groups !== true || !Array.isArray(descriptor.kinds))
+  const live = info.live_mentions;
+  if (!live || typeof live !== "object") return undefined;
+  const groups = (live as Record<string, unknown>).reader_groups;
+  if (!groups || typeof groups !== "object" || Array.isArray(groups))
     return undefined;
-  const advertised = descriptor.kinds;
-  const kinds = [9, 40002].filter((kind) => advertised.includes(kind));
-  return kinds.length ? Object.freeze(kinds) : undefined;
+  const { marker, kinds } = groups as Record<string, unknown>;
+  if (
+    !marker ||
+    typeof marker !== "object" ||
+    (marker as Record<string, unknown>).tag !== "t" ||
+    (marker as Record<string, unknown>).value !== LIVE_MENTIONS_MARKER[1] ||
+    !Array.isArray(kinds)
+  )
+    return undefined;
+  const read = [9, 40002].filter((kind) => kinds.includes(kind));
+  return read.length ? Object.freeze(read) : undefined;
 }
 export function liveReplayLag(info: Record<string, unknown>) {
   if (
