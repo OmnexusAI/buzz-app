@@ -270,6 +270,12 @@ it("checks only rows new to the safety net on later ticks, leaving settled rows 
   expect(overlayIds()).not.toContain(seen.id);
   expect(updates.flat()).not.toContain(seen.id);
   expect(h.session.inboxFeed.snapshot().incomplete).toEqual([]);
+  // After a disconnect, edits may have landed offline: the next tick checks
+  // the settled row again.
+  h.session.inboxFeed.stale();
+  h.query.mockClear();
+  await tick([seen]);
+  expect(overlayIds()).toContain(seen.id);
 });
 it("drops Activity's read queued behind a safety-net read when the connection drops, and reconnect honors it", async () => {
   const h = setup(false, true);

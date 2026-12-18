@@ -369,6 +369,9 @@ export function createInboxFeed({
       return refresh("check");
     },
     stale() {
+      // Edits and deletions may land while disconnected: every row is
+      // checked again by the next pass.
+      checkedIds.clear();
       reactions.stale();
       epoch++;
       controller?.abort();
