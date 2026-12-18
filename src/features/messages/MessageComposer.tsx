@@ -187,6 +187,8 @@ import { fullSession, type ComposerSession } from "./composer-session";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import {
   draftTokens,
+  editedChips,
+  unrestoredChips,
   MESSAGE_TOKENS_TAG,
   messageTokenTags,
   readMessageTokens,
@@ -2788,6 +2790,9 @@ function Composer({
   // The chips a sent message's edit opened with, to tell a change of chips
   // alone from no change.
   const sentEditChips = useRef("[]");
+  // The open edit's chips that didn't come back as chips: it keeps them, as
+  // the user never saw them to remove.
+  const unrestored = useRef<readonly ComposerToken[]>([]);
   const startEdit = useEffectEvent((row: ChannelMessage) => {
     if (
       !permitted.current ||
@@ -2835,7 +2840,10 @@ function Composer({
     } finally {
       restoring.current = false;
     }
-    sentEditChips.current = JSON.stringify(draftTokens(valueRef.current));
+    unrestored.current = unrestoredChips(signed, draftTokens(valueRef.current));
+    sentEditChips.current = JSON.stringify(
+      editedChips(draftTokens(valueRef.current), unrestored.current),
+    );
     setLinkEdit(null);
     caret.current = next.text.length;
     setError(undefined);
@@ -2871,9 +2879,13 @@ function Composer({
       const body = editing.startDraft({
         id,
         content: entry.text,
-        // The edit keeps the chips still in it, so a removed chip's context
-        // never sends.
-        saveDraft: (text) => lease.save(text, draftTokens(valueRef.current)),
+        // The edit keeps the chips still in it, so a removed one's items
+        // never send, and those that never came back as chips.
+        saveDraft: (text) =>
+          lease.save(
+            text,
+            editedChips(draftTokens(valueRef.current), unrestored.current),
+          ),
         cancelDraft: lease.cancel,
       });
       const next = editDraft(body);
@@ -2888,6 +2900,10 @@ function Composer({
       } finally {
         restoring.current = false;
       }
+      unrestored.current = unrestoredChips(
+        entry.message.tokens ?? [],
+        draftTokens(valueRef.current),
+      );
       setLinkEdit(null);
       caret.current = next.text.length;
       setError(undefined);
@@ -4353,7 +4369,10 @@ function Composer({
         }
         return;
       }
-      const tokens = draftTokens(valueRef.current);
+      const tokens = editedChips(
+        draftTokens(valueRef.current),
+        unrestored.current,
+      );
       editing.save(
         composerMarkdown(valueRef.current),
         editableRows().find((row) => row.id === editing.target?.id),
