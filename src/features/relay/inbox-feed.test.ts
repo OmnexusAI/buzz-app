@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { eventDto } from "./events";
-import { createRelaySession } from "./session";
+import { createRelaySession, MENTIONS_SAFETY_NET_INTERVAL } from "./session";
 import { flush, keypair, message, metadata, roster, signed } from "./testing";
 import type { RelayEvent, ReadFilter } from "./events";
 import type { LiveCallbacks } from "./live";
@@ -65,7 +65,18 @@ function setup(attributed = false, mentionableGroups = false) {
       roster(relay, "room", members, at),
       metadata(relay, "room", "Room", at),
     ]);
-  return { ...owner, viewer, alice, relay, admit, calls, live, query };
+  return {
+    ...owner,
+    viewer,
+    alice,
+    relay,
+    admit,
+    calls,
+    get live() {
+      return live;
+    },
+    query,
+  };
 }
 async function take(h: ReturnType<typeof setup>, kind: number) {
   await vi.waitFor(() =>
@@ -165,6 +176,23 @@ it("reads mentions of the viewer's groups through the relay's mentions-of-me fil
   expect(
     h.session.unread.inbox().items.map((item) => item.messageId),
   ).not.toContain(stray.id);
+});
+it("reads mentions on the recovery tick as NIP-LM's safety net, with Activity never opened", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const h = setup(false, true);
+    h.admit([h.viewer.pubkey, h.alice.pubkey]);
+    expect(h.calls).toEqual([]);
+    vi.setSystemTime(Date.now() + MENTIONS_SAFETY_NET_INTERVAL);
+    h.live.recover?.();
+    const read = await take(h, 9);
+    read.resolve([]);
+    await vi.waitFor(() =>
+      expect(h.calls.some((call) => call.filters[0]?.["#t"])).toBe(true),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });
 it("reads no group mentions where the relay doesn't advertise them for the reader", async () => {
   const h = setup();

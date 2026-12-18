@@ -426,6 +426,52 @@ it("in-place interests fence removed/readded channel frames but retain unchanged
   }
 });
 
+it("delivers a live mention stamped with an older interest revision for a channel just joined, still verifying it", async () => {
+  const f = fixture();
+  const t = await connectBrokerTransport();
+  const owner = required(t.subscribe)(f.callbacks);
+  try {
+    owner.update(["b"]);
+    f.accept(0);
+    await tick();
+    required(f.interests[0]).resolve(new Response(null, { status: 200 }));
+    await tick();
+    // Join a; the host hasn't taken the new interests yet.
+    owner.update(["a", "b"]);
+    const mention = message(keypair(), "a", "@team look", 1700000000, [
+      ["g", "33333333-3333-4333-8333-333333333333"],
+    ]);
+    f.frame("traffic", {
+      event: mention,
+      provenance: { phase: "live", channelId: "a", mention: true },
+      interestRevision: 1,
+    });
+    // A channel frame for a with that revision is still fenced.
+    f.frame("traffic", {
+      event: message(keypair(), "a", "channel copy", 1700000000),
+      provenance: { phase: "live", channelId: "a" },
+      interestRevision: 1,
+    });
+    // A tampered mention is refused.
+    f.frame("traffic", {
+      event: {
+        ...message(keypair(), "a", "forged", 1700000000),
+        sig: "0".repeat(128),
+      },
+      provenance: { phase: "live", channelId: "a", mention: true },
+      interestRevision: 1,
+    });
+    await tick();
+    expect(f.callbacks.receive).toHaveBeenCalledTimes(1);
+    expect(f.callbacks.receive.mock.lastCall).toEqual([
+      [expect.objectContaining({ id: mention.id })],
+      { phase: "live", channelId: "a", mention: true },
+    ]);
+  } finally {
+    owner.dispose();
+  }
+});
+
 it("atomically carries joined classification and fences h-less traffic while the update is held", async () => {
   const f = fixture();
   const established = vi.fn();

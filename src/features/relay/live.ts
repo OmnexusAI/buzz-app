@@ -439,6 +439,9 @@ export type LiveSubscription = {
     signal: AbortSignal,
   ): Promise<boolean | null | { retryAfterMs: number }>;
   watchPresence?(authors: readonly string[]): void;
+  /** Kinds for the live mentions-of-me subscription, once discovery that
+   * failed when the stream opened learns them; empty removes it. */
+  watchMentions?(kinds: readonly number[]): void;
   /** One NIP-AR sync REQ on this socket. Sent once authenticated; a lost
    * socket ends it with `disconnected:`. The caller owns restart. */
   syncArtifacts?(
@@ -489,6 +492,11 @@ const CONTROL_FILTER_AGENTS = 64;
  * each time, up to `CONTROL_RETRY_MAX_MS`. */
 const CONTROL_RETRY_MS = 30_000;
 const CONTROL_RETRY_MAX_MS = 15 * 60_000;
+/** NIP-LM: after an error CLOSED of the live mentions subscription, retry it
+ * with jittered, capped exponential backoff, so clients a relay link loss
+ * closed together don't ask again together. */
+export const MENTIONS_RETRY_MS = 1000;
+export const MENTIONS_RETRY_MAX_MS = 60_000;
 /** IDs, not names/previews, define interest identity. Never silently truncate. */
 export function liveChannels(input: unknown): string[] {
   if (
@@ -606,8 +614,9 @@ export function subscribeRelayTraffic(
    * shows read). Classifying it needs shared storage order or per-id read state. */
   released?: number,
   /** Kinds for a live mentions-of-me subscription (`liveMentionKinds`). */
-  mentionKinds?: readonly number[],
+  initialMentionKinds?: readonly number[],
 ): LiveSubscription {
+  let mentionKinds = initialMentionKinds;
   if (
     released !== undefined &&
     (!Number.isSafeInteger(released) || released < LIVE_RESUME_LAG)
@@ -703,6 +712,13 @@ export function subscribeRelayTraffic(
   let controlRetryMs = CONTROL_RETRY_MS;
   const listening = () => controlAgents.filter((key) => !controlHeld.has(key));
   const controlling = () => listening().length > 0;
+  let mentionsRetry: ReturnType<typeof setTimeout> | undefined;
+  let mentionsRetryMs = MENTIONS_RETRY_MS;
+  const resetMentions = () => {
+    clearTimeout(mentionsRetry);
+    mentionsRetry = undefined;
+    mentionsRetryMs = MENTIONS_RETRY_MS;
+  };
   const resetControl = () => {
     clearTimeout(controlRetry);
     controlRetry = undefined;
@@ -1811,6 +1827,7 @@ export function subscribeRelayTraffic(
     clearSocket();
     routes.clear();
     resetControl();
+    resetMentions();
     renewing = renewal;
     connection = "connecting";
     connectionError = undefined;
@@ -2540,6 +2557,7 @@ export function subscribeRelayTraffic(
         route.status = "live";
         delete route.error;
         delete route.refusals;
+        if (route.id === "mentions") mentionsRetryMs = MENTIONS_RETRY_MS;
         // A channel whose replay the session cannot apply alone still owes
         // the session a read. (A carried route holds no granted channel: a
         // grant ends that channel's cursor, and a route is carried only when
@@ -2581,6 +2599,30 @@ export function subscribeRelayTraffic(
           typeof data[2] === "string"
             ? data[2].slice(0, 512)
             : "Relay closed live subscription";
+        // NIP-LM: the relay closes live mentions with `error:` when it can't
+        // deliver them; the socket stays up. Ask again on a jittered, capped
+        // backoff of its own, while the periodic mentions read covers the gap.
+        if (route.id === "mentions" && reason.startsWith("error:")) {
+          log.info(`${peer} live mentions closed: ${reason}`);
+          closeWire(route);
+          route.status = "error";
+          route.error = reason;
+          if (!mentionsRetry) {
+            const wait = mentionsRetryMs * (0.5 + random() / 2);
+            mentionsRetryMs = Math.min(
+              mentionsRetryMs * 2,
+              MENTIONS_RETRY_MAX_MS,
+            );
+            mentionsRetry = setTimeout(() => {
+              mentionsRetry = undefined;
+              const current = routes.get("mentions");
+              if (current) replace(current);
+              syncInterests();
+            }, wait);
+          }
+          notify();
+          return;
+        }
         if (route.id === "control" && reason.startsWith("restricted:")) {
           log.info(`${peer} agent control unavailable: ${reason}`);
           const added = controlSent.filter((key) => !controlAdmitted.has(key));
@@ -2771,6 +2813,23 @@ export function subscribeRelayTraffic(
         }
         syncInterests();
       };
+    },
+    watchMentions(kinds) {
+      const next = kinds.filter(
+        (kind) => Number.isSafeInteger(kind) && kind >= 0,
+      );
+      if (
+        closed ||
+        sameStrings(next.map(String), (mentionKinds ?? []).map(String))
+      )
+        return;
+      mentionKinds = next.length ? Object.freeze(next) : undefined;
+      const route = routes.get("mentions");
+      if (route) {
+        if (next.length) replace(route);
+        else remove(route);
+      }
+      syncInterests();
     },
     watchPresence(authors) {
       const next = livePresenceAuthors(authors);
@@ -2973,6 +3032,7 @@ export function subscribeRelayTraffic(
       closed = true;
       clearTimeout(retryTimer);
       resetControl();
+      resetMentions();
       const ending = [...syncs];
       syncs.clear();
       profileSyncs.clear();

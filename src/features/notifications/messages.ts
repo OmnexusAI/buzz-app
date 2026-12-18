@@ -158,6 +158,17 @@ export function bindMessageNotifications(
       !closed &&
       bound.get(id) === entry &&
       communities.retained(scope)?.session === owned;
+    // Messages whose alert was cancelled only because they weren't a mention
+    // of the viewer then (mute, or a quiet agent): if a later copy shows them
+    // to be one, that copy alerts once under its own key.
+    const suppressedAsNonMention = new Set<string>();
+    const suppressNonMention = (messageId: string) => {
+      suppressedAsNonMention.add(messageId);
+      if (suppressedAsNonMention.size > 512) {
+        const oldest = suppressedAsNonMention.values().next().value;
+        if (oldest) suppressedAsNonMention.delete(oldest);
+      }
+    };
     const receive: IncomingListener = (messages) => {
       for (const message of messages) {
         if (!valid()) return;
@@ -226,7 +237,11 @@ export function bindMessageNotifications(
           current,
           labels[category],
           {
-            sourceKey: message.messageId,
+            sourceKey:
+              attention.mentioned &&
+              suppressedAsNonMention.has(message.messageId)
+                ? `${message.messageId}:mention`
+                : message.messageId,
             target: {
               version: 1,
               kind: "conversation",
@@ -261,8 +276,15 @@ export function bindMessageNotifications(
             if (
               attention.status === "ineligible" ||
               owned.quietAgentIncoming(message, !!attention.mentioned)
-            )
+            ) {
+              if (
+                !attention.mentioned &&
+                attention.status !== "ineligible" &&
+                !owned.quietAgentIncoming(message, true, true)
+              )
+                suppressNonMention(message.messageId);
               return false;
+            }
             if (category === "mention") {
               const current = localSoloAgentReply(
                 localActivity,
@@ -309,8 +331,10 @@ export function bindMessageNotifications(
               if (
                 !preferences.cached &&
                 preferences.data?.muted.includes(message.channelId)
-              )
+              ) {
+                suppressNonMention(message.messageId);
                 return false;
+              }
               if (
                 preferences.status !== "ready" &&
                 preferences.status !== "unsupported"

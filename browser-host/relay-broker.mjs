@@ -2747,8 +2747,12 @@ export function relayBrokerPlugin({
               closedOwnSyncs: new Set(),
             };
             // Discovery that fails here leaves the default overlap.
+            let discovered = true;
             const { liveLag, mentionKinds } = await getAuthority(relay).catch(
-              () => ({}),
+              () => {
+                discovered = false;
+                return {};
+              },
             );
             const traffic = subscribeRelayTraffic(
               relay.replace(/^http/, "ws"),
@@ -2828,6 +2832,34 @@ export function relayBrokerPlugin({
             traffic.watchPresence(presenceAuthors);
             traffic.prioritize(priority);
             traffic.update(channels, joined);
+            // Discovery that failed here is asked again on a jittered, capped
+            // backoff, so a transient NIP-11 timeout doesn't leave the stream
+            // without its live mentions subscription until it reconnects.
+            let discoveryRetry;
+            if (!discovered) {
+              let delay = 1000;
+              const retryDiscovery = () => {
+                discoveryRetry = setTimeout(
+                  () => {
+                    discoveryRetry = undefined;
+                    getAuthority(relay).then(
+                      (authority) => {
+                        if (stream.traffic !== traffic) return;
+                        if (authority.mentionKinds)
+                          traffic.watchMentions(authority.mentionKinds);
+                      },
+                      () => {
+                        if (stream.traffic !== traffic) return;
+                        delay = Math.min(delay * 2, 60_000);
+                        retryDiscovery();
+                      },
+                    );
+                  },
+                  delay * (0.5 + (liveRandom ?? Math.random)() / 2),
+                );
+              };
+              retryDiscovery();
+            }
             const keepAlive = setInterval(
               () => res.write(": keepalive\n\n"),
               15000,
@@ -2842,6 +2874,7 @@ export function relayBrokerPlugin({
               pendingEstablished.clear();
               knownRoutes.clear();
               res.off("drain", flushState);
+              clearTimeout(discoveryRetry);
               traffic.dispose();
               clearInterval(keepAlive);
               streams.delete(streamId);

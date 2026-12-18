@@ -6103,7 +6103,9 @@ export function createRelaySession(
         Date.now() - mentionsReadAt >= MENTIONS_SAFETY_NET_INTERVAL
       ) {
         mentionsReadAt = Date.now();
-        inboxFeed.reconnect();
+        // The bounded mentions read itself, whether or not Activity was ever
+        // opened; reactions stay with actual reconnects.
+        void inboxFeed.refresh();
       }
     },
     denied(channelId, reason) {

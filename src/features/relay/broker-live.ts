@@ -280,9 +280,13 @@ export function subscribeBrokerTraffic(
           const provenance = liveProvenance(data.provenance);
           const revision = (data as { interestRevision?: unknown })
             .interestRevision;
-          const scopes =
-            provenance.sourceChannels ??
-            (provenance.channelId ? [provenance.channelId] : []);
+          // A live mention comes from the global mentions subscription, not
+          // a channel subscription: no interest revision scopes it. Its
+          // signature is still verified, and the session still checks access.
+          const scopes = provenance.mention
+            ? []
+            : (provenance.sourceChannels ??
+              (provenance.channelId ? [provenance.channelId] : []));
           return { event: data.event, provenance, revision, scopes };
         };
         const deliverFrame = (

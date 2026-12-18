@@ -1,8 +1,10 @@
 import { assert, afterEach, expect, it, vi } from "vitest";
+import { liveRecoveryStatus } from "./live-recovery";
 import {
   liveMentionKinds,
   LIVE_MENTIONS_MARKER,
   liveProvenance,
+  MENTIONS_RETRY_MS,
   subscribeRelayTraffic,
   type LiveCallbacks,
 } from "./live";
@@ -42,7 +44,10 @@ class Socket {
 }
 afterEach(() => vi.useRealTimers());
 
-function setup(mentionKinds?: readonly number[]) {
+function setup(
+  mentionKinds?: readonly number[],
+  random: () => number = () => 0,
+) {
   const key = keypair();
   const sockets: Socket[] = [];
   const callbacks = {
@@ -66,7 +71,7 @@ function setup(mentionKinds?: readonly number[]) {
     undefined,
     undefined,
     undefined,
-    () => 0,
+    random,
     undefined,
     mentionKinds,
   );
@@ -191,4 +196,66 @@ it("keeps the mentions mark across the browser host only when it is exactly true
   expect(
     liveProvenance({ phase: "live", channelId: "room", mention: "true" }),
   ).toEqual({ phase: "live", channelId: "room" });
+});
+
+it("asks again on its own jittered backoff after an error CLOSED with the socket up, outside session recovery", async () => {
+  vi.useFakeTimers();
+  // The top of the jitter: a full wait.
+  const h = setup([9, 40002], () => 1);
+  try {
+    await h.socket.auth();
+    await vi.waitFor(() => expect(mentionRequests(h.socket)).toHaveLength(1));
+    const [first] = mentionRequests(h.socket);
+    assert.exists(first);
+    await h.socket.receive(["EOSE", first[1]]);
+    await h.socket.receive([
+      "CLOSED",
+      first[1],
+      "error: live delivery interrupted; resubscribe",
+    ]);
+    // Session recovery leaves it alone: the route retries itself.
+    const snapshot = h.callbacks.state.mock.lastCall?.[0];
+    assert.exists(snapshot);
+    expect(snapshot.status).toBe("connected");
+    expect(
+      liveRecoveryStatus({
+        ...snapshot,
+        roster: { state: "verified" },
+        heads: [],
+      }),
+    ).not.toBe("failed");
+    await vi.advanceTimersByTimeAsync(MENTIONS_RETRY_MS - 1);
+    expect(mentionRequests(h.socket)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(mentionRequests(h.socket)).toHaveLength(2));
+    // A second loss waits twice as long.
+    const second = mentionRequests(h.socket)[1];
+    assert.exists(second);
+    await h.socket.receive([
+      "CLOSED",
+      second[1],
+      "error: live mention delivery unavailable",
+    ]);
+    await vi.advanceTimersByTimeAsync(2 * MENTIONS_RETRY_MS - 1);
+    expect(mentionRequests(h.socket)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(mentionRequests(h.socket)).toHaveLength(3));
+  } finally {
+    h.owner.dispose();
+  }
+});
+
+it("adds the mentions subscription when discovery learns its kinds after the stream opened, on the same socket", async () => {
+  vi.useFakeTimers();
+  const h = setup();
+  try {
+    await h.socket.auth();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(mentionRequests(h.socket)).toHaveLength(0);
+    h.owner.watchMentions?.([9, 40002]);
+    await vi.waitFor(() => expect(mentionRequests(h.socket)).toHaveLength(1));
+    expect(h.socket.readyState).toBe(1);
+  } finally {
+    h.owner.dispose();
+  }
 });

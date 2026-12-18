@@ -2020,3 +2020,46 @@ it("alerts a reply in the viewer's thread once, as a group mention, when the men
   await flush();
   expect(h.show).toHaveBeenCalledOnce();
 });
+
+it("alerts once as a group mention a reply in a muted room whose thread alert mute already cancelled, when the mentions copy follows", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_005_000);
+  const h = await setup(
+    Promise.resolve(),
+    undefined,
+    undefined,
+    {
+      decode: async () => ({
+        sections: [],
+        assignments: {},
+        starred: [],
+        muted: [],
+      }),
+      write: async ({ muted }) => (muted ? ["room"] : []),
+    },
+    false,
+    undefined,
+    true,
+  );
+  await h.owner.session.sidebarPreferences.ensure();
+  await h.owner.session.sidebarPreferences.setMute("room", true);
+  const parent = message(h.viewer, "room", "mine", 1_779_999_990);
+  h.emit([parent], "replay");
+  await flush();
+  const reply = message(h.peer, "room", "@team see", 1_780_000_000, [
+    ["e", parent.id, "", "reply"],
+    ["g", "33333333-3333-4333-8333-333333333333"],
+  ]);
+  // The channel's copy is a thread reply, and mute cancels its alert.
+  h.emit([reply], "live");
+  await flush();
+  await flush();
+  expect(h.show).not.toHaveBeenCalled();
+  // The mentions copy shows it names a group the viewer is in: a mention
+  // bypasses mute, once.
+  h.emit([reply], "live", "room", true);
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].title).toContain("mentioned a group");
+  h.emit([reply], "live", "room", true);
+  await flush();
+  expect(h.show).toHaveBeenCalledOnce();
+});
