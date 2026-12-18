@@ -112,6 +112,29 @@ export const OBSERVER_SKEW_SECS = 300;
  * than the relay's timestamp drift allows. Any window a relay listing NIP-SL
  * advertises counts, even where the descriptor is otherwise incomplete, up to
  * `SCHEDULE_MAX_RELEASE_WINDOW_SECS`. */
+/** The marker pair of a live mentions-of-me subscription that also carries
+ * mentions of the reader's groups (NIP-LM with Mentionable groups r6). */
+export const LIVE_MENTIONS_MARKER = ["buzz:mentions", "buzz:mentions-groups"];
+/** Message kinds a live mentions-of-me subscription asks for: where the relay
+ * serves NIP-LM and resolves the reader's groups (`live_mentions.reader_groups`),
+ * the chat and forum kinds it lists. Otherwise none, and no subscription. */
+export function liveMentionKinds(
+  info: Record<string, unknown>,
+): readonly number[] | undefined {
+  if (
+    !Array.isArray(info.supported_extensions) ||
+    !info.supported_extensions.includes("buzz-live-mentions")
+  )
+    return undefined;
+  const descriptor = info.live_mentions as
+    | { reader_groups?: unknown; kinds?: unknown }
+    | undefined;
+  if (descriptor?.reader_groups !== true || !Array.isArray(descriptor.kinds))
+    return undefined;
+  const advertised = descriptor.kinds;
+  const kinds = [9, 40002].filter((kind) => advertised.includes(kind));
+  return kinds.length ? Object.freeze(kinds) : undefined;
+}
 export function liveReplayLag(info: Record<string, unknown>) {
   if (
     !Array.isArray(info.supported_extensions) ||
@@ -254,6 +277,9 @@ export type LiveSnapshot = Readonly<{
 /** Transport provenance, not a history-completeness claim or permission to alert. */
 export type LiveProvenance = Readonly<{
   phase: "replay" | "live";
+  /** The live mentions-of-me subscription delivered it: it mentions the
+   * viewer, directly or through a group they're in. */
+  mention?: true;
   channelId?: string;
   /** Original wire scope for ambiguous channel traffic; never alert attribution. */
   sourceChannels?: readonly string[];
@@ -281,6 +307,7 @@ export function liveProvenance(value: unknown): LiveProvenance {
     throw new Error("Invalid live source scope");
   return Object.freeze({
     ...(sourceChannels ? { sourceChannels: freezeArray(sourceChannels) } : {}),
+    ...(input.mention === true ? { mention: true as const } : {}),
     phase: input.phase,
     ...(typeof input.channelId === "string"
       ? { channelId: input.channelId }
@@ -567,6 +594,8 @@ export function subscribeRelayTraffic(
    * (NIP-SL: a message for 10:00, read through 10:03 and released at 10:04,
    * shows read). Classifying it needs shared storage order or per-id read state. */
   released?: number,
+  /** Kinds for a live mentions-of-me subscription (`liveMentionKinds`). */
+  mentionKinds?: readonly number[],
 ): LiveSubscription {
   if (
     released !== undefined &&
@@ -1074,7 +1103,8 @@ export function subscribeRelayTraffic(
         (joined.length ? setupConcurrency + replaySlots : 0) -
         (observer !== null ? 1 : 0) -
         (controlling() ? 1 : 0) -
-        (presenceAuthors.length ? 1 : 0),
+        (presenceAuthors.length ? 1 : 0) -
+        (mentionKinds?.length ? 1 : 0),
     );
     const joinedSlots = Math.max(
       0,
@@ -1084,7 +1114,8 @@ export function subscribeRelayTraffic(
         (setupConcurrency + replaySlots) -
         (observer !== null ? 1 : 0) -
         (controlling() ? 1 : 0) -
-        (presenceAuthors.length ? 1 : 0),
+        (presenceAuthors.length ? 1 : 0) -
+        (mentionKinds?.length ? 1 : 0),
     );
     const admitted = new Set([
       ...joined.slice(0, joinedSlots * channelBatchSize),
@@ -1097,6 +1128,7 @@ export function subscribeRelayTraffic(
       ...(observer !== null ? ["observer"] : []),
       ...(controlling() ? ["control"] : []),
       ...(presenceAuthors.length ? ["presence"] : []),
+      ...(mentionKinds?.length ? ["mentions"] : []),
     ]);
     // Scope is immutable for a wire. Retirement rebuilds only the affected batch;
     // navigation is scheduling, never a reason to rebalance healthy subscriptions.
@@ -1163,6 +1195,7 @@ export function subscribeRelayTraffic(
       if (
         carrying &&
         id !== "presence" &&
+        id !== "mentions" &&
         id !== "observer" &&
         id !== "control" &&
         cursorKeys(route).every((key) => carrying?.has(key))
@@ -1173,7 +1206,9 @@ export function subscribeRelayTraffic(
     };
     for (const id of globals) {
       const route = add(id);
-      if (id === "presence") route.liveOnly = true;
+      // Live mentions replay nothing: the session's periodic mentions read is
+      // their history and safety net (NIP-LM).
+      if (id === "presence" || id === "mentions") route.liveOnly = true;
     }
     const batch: string[] = [];
     for (const id of remaining) {
@@ -1337,6 +1372,7 @@ export function subscribeRelayTraffic(
     else if (
       route.id !== "observer" &&
       route.id !== "presence" &&
+      route.id !== "mentions" &&
       route.id !== "control"
     ) {
       // A live-only route sends no replay, so it closes no gap; nor does a
@@ -1534,31 +1570,43 @@ export function subscribeRelayTraffic(
           ).map((ids) => ({ kinds: CHANNEL_KINDS, "#h": ids }))
         : route.id === "presence"
           ? [{ kinds: [20001], authors: presenceAuthors }]
-          : route.id === "profiles"
-            ? [{ kinds: [0, 10100, 30177] }]
-            : route.id === "observer"
-              ? [{ kinds: [OBSERVER_KIND], "#p": [viewer] }]
-              : route.id === "control"
-                ? Array.from(
-                    {
-                      length: Math.ceil(
-                        controlSent.length / CONTROL_FILTER_AGENTS,
-                      ),
-                    },
-                    (_, index) => ({
-                      kinds: [OBSERVER_KIND],
-                      "#p": controlSent.slice(
-                        index * CONTROL_FILTER_AGENTS,
-                        (index + 1) * CONTROL_FILTER_AGENTS,
-                      ),
-                    }),
-                  )
-                : [
-                    { kinds: [44100, 44101], "#p": [viewer] },
-                    // NIP-CL: the relay sends a system channel's notices only
-                    // to a filter that asks for them with #t.
-                    { kinds: [44100, 44101], "#p": [viewer], "#t": ["system"] },
-                  ];
+          : route.id === "mentions"
+            ? [
+                {
+                  kinds: [...(mentionKinds ?? [])],
+                  "#p": [viewer],
+                  "#t": LIVE_MENTIONS_MARKER,
+                },
+              ]
+            : route.id === "profiles"
+              ? [{ kinds: [0, 10100, 30177] }]
+              : route.id === "observer"
+                ? [{ kinds: [OBSERVER_KIND], "#p": [viewer] }]
+                : route.id === "control"
+                  ? Array.from(
+                      {
+                        length: Math.ceil(
+                          controlSent.length / CONTROL_FILTER_AGENTS,
+                        ),
+                      },
+                      (_, index) => ({
+                        kinds: [OBSERVER_KIND],
+                        "#p": controlSent.slice(
+                          index * CONTROL_FILTER_AGENTS,
+                          (index + 1) * CONTROL_FILTER_AGENTS,
+                        ),
+                      }),
+                    )
+                  : [
+                      { kinds: [44100, 44101], "#p": [viewer] },
+                      // NIP-CL: the relay sends a system channel's notices only
+                      // to a filter that asks for them with #t.
+                      {
+                        kinds: [44100, 44101],
+                        "#p": [viewer],
+                        "#t": ["system"],
+                      },
+                    ];
       send([
         "REQ",
         wire,
@@ -2351,6 +2399,20 @@ export function subscribeRelayTraffic(
           // Not fenced by `since`: the sender's clock is another device's.
           // The custodian checks freshness and replay when it decodes.
           if (incoming.kind === OBSERVER_KIND) callbacks.control?.(incoming);
+        } else if (route.id === "mentions") {
+          // Delivered as its channel's live traffic, so it alerts on the same
+          // path as the channel's own copy, which the session dedupes by id.
+          const homes = incoming.tags.filter(([name]) => name === "h");
+          const home = homes.length === 1 ? homes[0]?.[1] : undefined;
+          if (home && /^[a-zA-Z0-9_-]{1,128}$/.test(home))
+            deliverEvent(
+              incoming,
+              Object.freeze({
+                phase: "live",
+                channelId: home,
+                mention: true,
+              }),
+            );
         } else if (incoming.kind !== OBSERVER_KIND) {
           deliverEvent(
             incoming,

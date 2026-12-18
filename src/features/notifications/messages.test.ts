@@ -1964,3 +1964,29 @@ it("doesn't alert a live post naming a group the viewer isn't in as a mention", 
     h.show.mock.calls.some(([item]) => item.title.includes("mentioned")),
   ).toBe(false);
 });
+
+it("alerts a group mention the live mentions subscription delivers before the viewer's groups are known, once with the channel's own copy", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_005_000);
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    true,
+  );
+  const post = message(h.peer, "room", "@team see", 1_780_000_000, [
+    ["g", "33333333-3333-4333-8333-333333333333"],
+  ]);
+  // Cold start: no group roster is known, so the channel's own copy alone
+  // isn't a mention of the viewer.
+  h.emit([post], "live");
+  await flush();
+  h.emit([post], "live", "room", true);
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].title).toContain("mentioned a group");
+  h.emit([post], "live", "room", true);
+  await flush();
+  expect(h.show).toHaveBeenCalledOnce();
+});

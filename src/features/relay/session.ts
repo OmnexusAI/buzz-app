@@ -246,6 +246,9 @@ import {
 const EMPTY_LOCAL_WRITES: readonly OutgoingEvent[] = Object.freeze([]);
 /** Group mentions the relay's mentions-of-me read returned, kept by id. */
 const RELAY_GROUP_MENTIONS_KEPT = 2000;
+/** How often the mentions-of-me history is read again behind the live
+ * subscription (NIP-LM safety net). */
+export const MENTIONS_SAFETY_NET_INTERVAL = 5 * 60_000;
 
 export type EventViewSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
@@ -1994,6 +1997,7 @@ export function createRelaySession(
   // Events the relay's mentions-of-me read returned for a group the viewer
   // is in: they mention the viewer by construction. Bounded, oldest first out.
   const relayGroupMentions = new Set<string>();
+  let mentionsReadAt = Date.now();
   const groupMentionMarks = transport?.mentionReaderGroups
     ? Object.freeze({
         mark(ids: readonly string[]) {
@@ -5753,6 +5757,15 @@ export function createRelaySession(
     },
     receive(events, provenance) {
       if (closed) return;
+      // The live mentions-of-me subscription delivers only mentions of the
+      // viewer: one naming a group is theirs by construction, before unread
+      // classifies it.
+      if (provenance?.mention && groupMentionMarks)
+        groupMentionMarks.mark(
+          events.flatMap((event) =>
+            event.tags.some(([name]) => name === "g") ? [event.id] : [],
+          ),
+        );
       receiveSidebar(events);
       reminders?.receive(events);
       const candidates = new Set<string>();
@@ -5773,9 +5786,13 @@ export function createRelaySession(
             }
             matchesChannel = true;
           }
+          // The mentions subscription's copy can follow the channel's own,
+          // which didn't yet know it mentions the viewer; the notification
+          // service still admits one alert per message.
           if (
             matchesChannel &&
-            recent.peek(event.id)?.incoming !== "live" &&
+            (provenance.mention ||
+              recent.peek(event.id)?.incoming !== "live") &&
             !localEvidence().has(event.id)
           )
             candidates.add(event.id);
@@ -6079,6 +6096,15 @@ export function createRelaySession(
         Date.now() - unreadRepairedAt >= UNREAD_BACKSTOP_INTERVAL
       )
         repairUnread();
+      // NIP-LM: live mentions can be dropped silently, so their history is
+      // read again on a fixed period as a safety net.
+      if (
+        groupMentionMarks &&
+        Date.now() - mentionsReadAt >= MENTIONS_SAFETY_NET_INTERVAL
+      ) {
+        mentionsReadAt = Date.now();
+        inboxFeed.reconnect();
+      }
     },
     denied(channelId, reason) {
       if (!closed) channels.denyChannel(channelId, new Error(reason));

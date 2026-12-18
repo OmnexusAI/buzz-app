@@ -1,0 +1,170 @@
+import { assert, afterEach, expect, it, vi } from "vitest";
+import {
+  liveMentionKinds,
+  LIVE_MENTIONS_MARKER,
+  liveProvenance,
+  subscribeRelayTraffic,
+  type LiveCallbacks,
+} from "./live";
+import { keypair, message, verifyTestSignatures, signed } from "./testing";
+
+class Socket {
+  readyState = 1;
+  onopen?: () => void;
+  onmessage?: (event: { data: string }) => Promise<void>;
+  onclose?: () => void;
+  onerror?: () => void;
+  sent: unknown[][] = [];
+  send(text: string) {
+    const frame = JSON.parse(text);
+    this.sent.push(frame);
+    if (
+      frame[0] === "REQ" &&
+      typeof frame[1] === "string" &&
+      frame[1].startsWith("probe-")
+    )
+      queueMicrotask(() => void this.receive(["EOSE", frame[1]]));
+  }
+  close() {
+    this.readyState = 3;
+    this.onclose?.();
+  }
+  async receive(value: unknown) {
+    await this.onmessage?.({ data: JSON.stringify(value) });
+  }
+  async auth() {
+    await this.receive(["AUTH", "challenge"]);
+    const event = this.sent.find((entry) => entry[0] === "AUTH")?.[1] as {
+      id: string;
+    };
+    await this.receive(["OK", event.id, true]);
+  }
+}
+afterEach(() => vi.useRealTimers());
+
+function setup(mentionKinds?: readonly number[]) {
+  const key = keypair();
+  const sockets: Socket[] = [];
+  const callbacks = {
+    receive: vi.fn(),
+    state: vi.fn<LiveCallbacks["state"]>(),
+    established: vi.fn(),
+    denied: vi.fn(),
+  } satisfies LiveCallbacks;
+  const owner = subscribeRelayTraffic(
+    "wss://relay.test",
+    async (event) => signed(key, event),
+    key.pubkey,
+    callbacks,
+    vi.fn(verifyTestSignatures),
+    () => {
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => 0,
+    undefined,
+    mentionKinds,
+  );
+  owner.update([]);
+  const socket = sockets[0];
+  assert.exists(socket);
+  return { key, socket, callbacks, owner };
+}
+const mentionRequests = (socket: Socket) =>
+  socket.sent.filter(
+    (frame) =>
+      frame[0] === "REQ" &&
+      (frame.slice(2) as { "#t"?: string[] }[]).some((filter) =>
+        filter["#t"]?.includes("buzz:mentions"),
+      ),
+  );
+
+it.each([
+  [{}, undefined],
+  [
+    {
+      supported_extensions: ["buzz-live-mentions"],
+      live_mentions: { kinds: [9, 40003] },
+    },
+    undefined,
+  ],
+  [
+    {
+      supported_extensions: [],
+      live_mentions: { kinds: [9], reader_groups: true },
+    },
+    undefined,
+  ],
+  [
+    {
+      supported_extensions: ["buzz-live-mentions"],
+      live_mentions: { kinds: [9, 40002, 40003], reader_groups: true },
+    },
+    [9, 40002],
+  ],
+])(
+  "subscribes to mentions of the reader's groups only where NIP-LM serves them: %o",
+  (info, expected) => {
+    expect(liveMentionKinds(info)).toEqual(expected);
+  },
+);
+
+it("subscribes once, live only, to mentions of the viewer and their groups, and delivers each as its channel's live traffic", async () => {
+  vi.useFakeTimers();
+  const h = setup([9, 40002]);
+  try {
+    await h.socket.auth();
+    await vi.waitFor(() => expect(mentionRequests(h.socket)).toHaveLength(1));
+    const [request] = mentionRequests(h.socket);
+    assert.exists(request);
+    expect(request.slice(2)).toEqual([
+      expect.objectContaining({
+        kinds: [9, 40002],
+        "#p": [h.key.pubkey],
+        "#t": LIVE_MENTIONS_MARKER,
+        limit: 0,
+      }),
+    ]);
+    expect(request.slice(2)[0]).not.toHaveProperty("#h");
+    const sender = keypair();
+    const event = message(sender, "room", "@team look", 1_700_000_000, [
+      ["g", "33333333-3333-4333-8333-333333333333"],
+    ]);
+    await h.socket.receive(["EOSE", request[1]]);
+    await h.socket.receive(["EVENT", request[1], event]);
+    await vi.waitFor(() =>
+      expect(h.callbacks.receive).toHaveBeenCalledWith(
+        [expect.objectContaining({ id: event.id })],
+        { phase: "live", channelId: "room", mention: true },
+      ),
+    );
+  } finally {
+    h.owner.dispose();
+  }
+});
+
+it("opens no mentions subscription where the relay doesn't serve group mentions", async () => {
+  vi.useFakeTimers();
+  const h = setup();
+  try {
+    await h.socket.auth();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(mentionRequests(h.socket)).toHaveLength(0);
+  } finally {
+    h.owner.dispose();
+  }
+});
+
+it("keeps the mentions mark across the browser host only when it is exactly true", () => {
+  expect(
+    liveProvenance({ phase: "live", channelId: "room", mention: true }),
+  ).toEqual({ phase: "live", channelId: "room", mention: true });
+  expect(
+    liveProvenance({ phase: "live", channelId: "room", mention: "true" }),
+  ).toEqual({ phase: "live", channelId: "room" });
+});

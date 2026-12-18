@@ -105,7 +105,7 @@ import {
   type Signer,
 } from "./transport";
 import { nativeSidebar } from "./native-sidebar";
-import { liveReplayLag } from "./live";
+import { liveMentionKinds, liveReplayLag } from "./live";
 import { scheduledSendLimits as readScheduledSendLimits } from "./scheduled-sends-protocol";
 import { readApiFailure, type CommunityRefusal } from "./http-admission";
 
@@ -578,6 +578,7 @@ export async function connectNativeTransport(
     author,
     nativeSocket,
     liveReplayLag(info),
+    liveMentionKinds(info),
   );
   signal?.throwIfAborted();
   const writer = transport.writer;
