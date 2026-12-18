@@ -33,7 +33,11 @@ afterEach(cleanup);
 
 const settled: InboxFeedSnapshot = { status: "ready", incomplete: [] };
 // No message's edits or deletions are still being checked.
-const settledFeed = { snapshot: () => settled, subscribe: () => () => {} };
+const settledFeed = {
+  snapshot: () => settled,
+  subscribe: () => () => {},
+  settle: async () => {},
+};
 
 test("closes activity while its row exits and does not reopen on re-entry", async () => {
   const user = userEvent.setup();
@@ -571,6 +575,82 @@ test("a mention whose edits or deletions are unchecked shows the Inbox placehold
     for (const read of reads) read.resolve([]);
     feed.dispose();
   }
+});
+
+test("opening activity starts the checks its mention and its thread's latest reply wait on, and neither shows an unchecked body", async () => {
+  const user = userEvent.setup();
+  const mention: MentionActivityItem = {
+    channelId: "studio",
+    messageId: "mention",
+    authorId: "sam",
+    createdAt: 2,
+    preview: "@team mention body",
+  };
+  const thread: ThreadActivityItem = {
+    channelId: "studio",
+    rootId: "thread",
+    latestMessageId: "reply",
+    authorId: "sam",
+    createdAt: 1,
+    preview: "original reply body",
+    unreadCount: 1,
+  };
+  const snapshot: ThreadActivitySnapshot = {
+    channelId: "studio",
+    items: [thread],
+    mentions: [mention],
+    coverage: "observed",
+    freshness: "observed",
+  };
+  // Both were recovered by the safety net and wait on their checks.
+  const waiting: InboxFeedSnapshot = {
+    status: "idle",
+    incomplete: ["mention", "reply"],
+  };
+  const settle = vi.fn(async (_ids: readonly string[]) => {});
+  const profiles = new Map([["sam", { name: "Sam" }]]);
+  const session = {
+    agentChoices: { snapshot: () => ({ identities: [] }) },
+    unread: {
+      activity: () => snapshot,
+      inbox: () => ({
+        status: "ready" as const,
+        items: [],
+        freshness: "unknown" as const,
+      }),
+      subscribeInbox: () => () => {},
+      subscribeActivity: () => () => {},
+    },
+    profiles: {
+      snapshot: () => profiles,
+      subscribe: () => () => {},
+      ensure: async () => {},
+    },
+    inboxFeed: {
+      snapshot: () => waiting,
+      subscribe: () => () => {},
+      settle,
+    },
+  } as unknown as RelaySession;
+  render(
+    <ChannelActivityPopover
+      session={session}
+      channelId="studio"
+      channelName="Studio"
+      trigger={<Button>Activity</Button>}
+      onOpenThread={vi.fn()}
+      onOpenMention={vi.fn()}
+    />,
+  );
+  screen.getByRole("button", { name: "Activity" }).focus();
+  await user.keyboard("{Enter}");
+  const popup = await screen.findByRole("dialog", {
+    name: "Activity in Studio",
+  });
+  await waitFor(() => expect(settle).toHaveBeenCalled());
+  expect(settle.mock.lastCall?.[0]).toEqual(["mention", "reply"]);
+  expect(popup).not.toHaveTextContent("original reply body");
+  expect(popup).not.toHaveTextContent("@team mention body");
 });
 
 test("working agents open their thread when linked, otherwise the conversation", async () => {

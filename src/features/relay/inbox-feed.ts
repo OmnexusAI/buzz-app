@@ -184,28 +184,32 @@ export function createInboxFeed({
       },
     );
   }
-  /** The safety net's standalone mentions read, which a full refresh
-   * retires: refresh reads the same mentions and settles their overlays. */
-  let standalone: AbortController | undefined;
-  async function refresh() {
-    if (closed) return;
-    if (work) return work;
-    standalone?.abort();
-    standalone = undefined;
-    requested = true;
+  /** The feed's one read job, at the widest scope asked for so far:
+   * `full` is Activity's history (direct mentions, group mentions and their
+   * edits and deletions); `mentions` is the NIP-LM safety net's group
+   * mentions read with the same checks; `check` only settles the rows already
+   * waiting on them, as a preview that shows one asks. Every scope marks the
+   * rows it reads incomplete and clears exactly the ones it checked, under
+   * the one controller that disconnect, clear and dispose abort. */
+  type Scope = "full" | "mentions" | "check";
+  const SCOPE_RANK: Record<Scope, number> = { check: 0, mentions: 1, full: 2 };
+  let workScope: Scope | undefined;
+  function refresh(scope: Scope = "full"): Promise<void> {
+    if (closed) return Promise.resolve();
+    if (work && workScope && SCOPE_RANK[workScope] >= SCOPE_RANK[scope])
+      return work;
+    // A wider scope waits for the job in flight, then runs.
+    if (work) return work.then(() => refresh(scope));
+    if (scope === "full") requested = true;
+    const full = scope === "full";
     const generation = epoch;
     const owned = new AbortController();
     controller = owned;
+    workScope = scope;
     // Do not clear incomplete targets on retry: the new first read can re-admit
     // the old body before its stored overlays are checked again.
     work = (async () => {
       try {
-        // Bounded addressed chat history; nonchat and approvals belong elsewhere.
-        const mentionFilter: ReadFilter = {
-          kinds: mentionKinds,
-          "#p": [viewer],
-          limit: 50,
-        };
         const pending = (events: readonly RelayEvent[]) => {
           if (closed || generation !== epoch || owned.signal.aborted) return;
           const ids = project(events).map((event) => event.id);
@@ -216,14 +220,25 @@ export function createInboxFeed({
               ]),
             });
         };
-        const mentions = [
-          ...(await addressedRead(mentionFilter, owned.signal, pending)),
-        ];
+        const mentions: RelayEvent[] = [];
+        // Bounded addressed chat history; nonchat and approvals belong elsewhere.
+        if (full)
+          mentions.push(
+            ...(await addressedRead(
+              { kinds: mentionKinds, "#p": [viewer], limit: 50 },
+              owned.signal,
+              pending,
+            )),
+          );
         // Mentions of the groups the viewer is in, at parity with `#p`: the
         // relay resolves which groups are theirs when it reads, so every
         // event it returns mentions them. Like `#p`, only channels the
         // viewer has joined are admitted (see admitted).
-        if (groupMentions && !(closed || generation !== epoch))
+        if (
+          scope !== "check" &&
+          groupMentions &&
+          !(closed || generation !== epoch)
+        )
           mentions.push(...(await mentionsOfMe(owned.signal, pending)));
         if (closed || generation !== epoch) return;
         // Retry older failed targets even when newer addressed rows pushed them
@@ -247,28 +262,33 @@ export function createInboxFeed({
           owned.signal,
         );
         if (closed || generation !== epoch) return;
+        const checked = new Set(targets);
         publish({
-          status: "ready",
-          incomplete: [],
-          error: undefined,
+          ...(full ? { status: "ready" as const, error: undefined } : {}),
+          incomplete: freezeArray(
+            snapshot.incomplete.filter((id) => !checked.has(id)),
+          ),
         });
       } catch (error) {
         if (closed || generation !== epoch || owned.signal.aborted) return;
-        publish({
-          status: "error",
-          error:
-            error instanceof Error
-              ? error.message
-              : "Inbox history unavailable",
-        });
+        // Outside Activity the rows stay waiting; the next pass checks them.
+        if (full)
+          publish({
+            status: "error",
+            error:
+              error instanceof Error
+                ? error.message
+                : "Inbox history unavailable",
+          });
       }
     })().finally(() => {
       if (controller === owned) {
         controller = undefined;
         work = undefined;
+        workScope = undefined;
       }
     });
-    if (generation === epoch && controller === owned)
+    if (full && generation === epoch && controller === owned)
       publish({ status: "loading", error: undefined });
     return work;
   }
@@ -278,6 +298,7 @@ export function createInboxFeed({
     controller?.abort();
     controller = undefined;
     work = undefined;
+    workScope = undefined;
     // Previously demanded data recovers explicitly or through reconnect.
     publish({ status: "idle", incomplete, error: undefined });
   }
@@ -293,42 +314,28 @@ export function createInboxFeed({
       };
     },
     ensure: () =>
-      work ?? (snapshot.status === "idle" ? refresh() : Promise.resolve()),
-    refresh,
+      work && workScope === "full"
+        ? work
+        : snapshot.status === "idle"
+          ? refresh()
+          : Promise.resolve(),
+    refresh: () => refresh(),
     /** NIP-LM's periodic safety net: the mentions-of-me read alone, which
      * feeds unread and alerts; `#p` history and overlays stay with Inbox. */
-    async readMentions() {
-      if (closed || !groupMentions) return;
-      // Activity in use: the full read, which settles each recovered
-      // message's edits and deletions before Activity shows its body.
-      if (work || (requested && snapshot.status !== "idle")) {
-        await refresh();
-        return;
-      }
-      // Otherwise the mentions read alone: what it recovers is marked
-      // incomplete, and Activity's first read settles it.
-      standalone?.abort();
-      const owned = new AbortController();
-      standalone = owned;
-      const generation = epoch;
-      try {
-        await mentionsOfMe(owned.signal, (events) => {
-          // Retired by a refresh that took over: it reads these itself.
-          if (closed || generation !== epoch || owned.signal.aborted || work)
-            return;
-          const ids = project(events).map((event) => event.id);
-          if (ids.length)
-            publish({
-              incomplete: freezeArray([
-                ...new Set([...snapshot.incomplete, ...ids]),
-              ]),
-            });
-        });
-      } catch {
-        // The next period reads again.
-      } finally {
-        if (standalone === owned) standalone = undefined;
-      }
+    /** NIP-LM's periodic safety net: the group mentions read with its
+     * checks, or Activity's full read when Activity is in use. */
+    readMentions() {
+      if (closed || !groupMentions) return Promise.resolve();
+      return refresh(
+        requested && snapshot.status !== "idle" ? "full" : "mentions",
+      ).catch(() => {});
+    },
+    /** Settles any of `ids` still waiting on their edits and deletions, as a
+     * preview showing them asks. */
+    settle(ids: readonly string[]) {
+      if (closed || !ids.some((id) => snapshot.incomplete.includes(id)))
+        return Promise.resolve();
+      return refresh("check");
     },
     stale() {
       reactions.stale();
@@ -336,6 +343,7 @@ export function createInboxFeed({
       controller?.abort();
       controller = undefined;
       work = undefined;
+      workScope = undefined;
       publish({
         status: "idle",
         incomplete: retainedIncomplete(),
@@ -355,6 +363,7 @@ export function createInboxFeed({
       controller?.abort();
       controller = undefined;
       work = undefined;
+      workScope = undefined;
       // Retained capabilities expose no retired content; do not notify dead consumers.
       snapshot = Object.freeze({
         status: "idle",

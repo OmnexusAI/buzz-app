@@ -699,6 +699,15 @@ const ActivityPopupBody = memo(function ActivityPopupBody({
   onOpenMention(item: MentionActivityItem): void;
 }) {
   const agentIds = activeAgents.join(",");
+  // Opening the popover starts the checks its rows' previews wait on, as
+  // Activity's own read does: each mention, and each thread's latest reply.
+  const previewIds = [
+    ...mentions.map((mention) => mention.messageId),
+    ...items.map((item) => item.latestMessageId),
+  ].join(",");
+  useEffect(() => {
+    if (previewIds) void session.inboxFeed.settle(previewIds.split(","));
+  }, [session, previewIds]);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!activeAgents.length) return;
@@ -811,6 +820,7 @@ const ActivityPopupBody = memo(function ActivityPopupBody({
               key={item.rootId}
               item={item}
               noun="thread"
+              previewId={item.latestMessageId}
               session={session}
               agents={activeAgents}
               onOpen={() => {
