@@ -166,16 +166,12 @@ export function createMemberAdditions(
               : shown);
             if (batched?.members.has(pubkey)) intent.confirmed = true;
             else {
-              let requested = false;
-              try {
-                requested =
-                  (await add(channelId, pubkey, intent)) === "requested";
-              } catch (error) {
-                // The batch is the request; a single beside it that fails
-                // leaves it standing.
-                if (!batched?.stored.has(pubkey)) throw error;
-                requested = true;
-              }
+              // A batch the relay stored is the request for everyone it
+              // named: a single beside it would be a second request. Only
+              // someone it didn't cover gets a single.
+              const requested = batched?.stored.has(pubkey)
+                ? true
+                : (await add(channelId, pubkey, intent)) === "requested";
               if (requested) {
                 signal.throwIfAborted();
                 update({

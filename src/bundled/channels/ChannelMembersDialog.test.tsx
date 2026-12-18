@@ -3026,6 +3026,33 @@ it("shows a team's addition requested as one batch as requested when its fallbac
   expect(await requestedReceipt("Ada")).toBeVisible();
   expect(await requestedReceipt("Cy")).toBeVisible();
   expect(screen.queryByText(/Invitation denied/)).not.toBeInTheDocument();
+  // The batch is the one request for both: no single went out beside it, and
+  // nothing is left in Outbox to retry.
+  expect(t.publish).toHaveBeenCalledOnce();
+  expect(
+    t.session.outbox?.snapshot().filter((item) => !item.acknowledged),
+  ).toEqual([]);
+});
+it("clears a refused team batch from Outbox once both fallback singles are stored for the authority", async () => {
+  const t = await teamSetup();
+  const base = t.publish.getMockImplementation();
+  if (!base) throw new Error("Missing publish fixture");
+  // NIP-MA: the batch is refused; each single that follows is stored.
+  t.publish.mockImplementation((async (event: RelayEvent) => {
+    if (event.tags.filter((tag) => tag[0] === "p").length > 1)
+      throw new PublishRejected("Invitation denied");
+    return "pending: waiting for the membership authority";
+  }) as unknown as typeof base);
+  await t.user.click(screen.getByRole("button", { name: "Add team Crew" }));
+  expect(await requestedReceipt("Ada")).toBeVisible();
+  expect(await requestedReceipt("Cy")).toBeVisible();
+  // The refused batch is covered by its stored singles: no failed batch is
+  // left offering Retry.
+  await vi.waitFor(() =>
+    expect(
+      t.session.outbox?.snapshot().filter((item) => !item.acknowledged),
+    ).toEqual([]),
+  );
 });
 it("keeps only the still-refused member in the alert after a partial retry", async () => {
   const t = await teamSetup();

@@ -254,7 +254,7 @@ export async function addChannelMember(
         ),
     );
   } finally {
-    await settleBatchAdditions(session, channelId);
+    await settleBatchAdditions(session, channelId, receipts);
   }
 }
 
@@ -614,23 +614,34 @@ async function addOneMember(
 export async function settleBatchAdditions(
   session: RelaySession,
   channelId: string,
+  receipts?: LocalEvents,
 ) {
   const outbox = session.outbox;
   if (!outbox) return;
+  const matches = (item: OutgoingEvent) =>
+    item.event.kind === 9000 &&
+    item.event.tags.some(([tag, value]) => tag === "h" && value === channelId);
   const items = outbox
+    .snapshot()
+    .filter((item) => !item.acknowledged && matches(item));
+  // A single the relay stored for the authority is finished locally but still
+  // covers its person for the batch it stands in for. Only the receipts view
+  // keeps resolved items.
+  const stored = (receipts ?? outbox)
     .snapshot()
     .filter(
       (item) =>
-        !item.acknowledged &&
-        item.event.kind === 9000 &&
-        item.event.tags.some(
-          ([tag, value]) => tag === "h" && value === channelId,
-        ),
+        item.acknowledged &&
+        matches(item) &&
+        !isBatchAddition(item) &&
+        !!session.additionRequested?.(item.event.id),
     );
   const named = (item: OutgoingEvent) =>
     item.event.tags.flatMap(([tag, value]) =>
       tag === "p" && value ? [value] : [],
     );
+  const roleOf = (item: OutgoingEvent) =>
+    item.event.tags.find(([tag]) => tag === "role")?.[1];
   const members = new Set(channelOf(session, channelId)?.members);
   const singles = new Map<string | undefined, Set<string>>();
   for (const item of items) {
@@ -642,8 +653,18 @@ export async function settleBatchAdditions(
   }
   for (const item of items) {
     if (!isBatchAddition(item) || item.delivery === "sending") continue;
-    const covered = singles.get(migrationSource(item.event.tags));
-    if (named(item).every((key) => members.has(key) || covered?.has(key)))
+    const source = migrationSource(item.event.tags);
+    const covered = new Set(singles.get(source));
+    // A fallback single is made after its batch, with the batch's role: an
+    // older one, or one for another role, is a different request.
+    for (const single of stored)
+      if (
+        migrationSource(single.event.tags) === source &&
+        single.event.created_at >= item.event.created_at &&
+        roleOf(single) === roleOf(item)
+      )
+        for (const key of named(single)) covered.add(key);
+    if (named(item).every((key) => members.has(key) || covered.has(key)))
       await outbox.acknowledge(item.event.id).catch(() => {});
   }
 }
@@ -936,8 +957,11 @@ async function addMemberBatch(
           sent = true;
           // For ordinary additions, a refusal or unknown result leaves the roster to decide.
           await attempt(() => waitForAddition(outbox, id, signal));
-          if (session.additionRequested?.(id))
+          if (session.additionRequested?.(id)) {
             for (const key of recipients) stored.add(key);
+            // Stored for the authority: nothing more for this receipt to wait on.
+            await outbox.acknowledge(id).catch(() => {});
+          }
         }
     const after = sent
       ? await attempt(() => session.channelWrites.refreshMembership(channelId))
@@ -946,6 +970,6 @@ async function addMemberBatch(
       if (after?.members?.includes(key)) confirmed.add(key);
     return result();
   } finally {
-    await settleBatchAdditions(session, channelId);
+    await settleBatchAdditions(session, channelId, receipts);
   }
 }

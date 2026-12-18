@@ -16,6 +16,7 @@ import {
   canAddMembers,
   canAddToDirectMessage,
   canShareSoloChat,
+  settleBatchAdditions,
 } from "./members";
 
 const cleanups: (() => void)[] = [];
@@ -2268,5 +2269,59 @@ it.each([
         ...evidence,
       }),
     ).toBe(expected);
+  },
+);
+
+it.each([
+  { single: "later, same role", at: 201, role: "member", settles: true },
+  { single: "earlier than the batch", at: 100, role: "member", settles: false },
+  { single: "for another role", at: 201, role: "guest", settles: false },
+])(
+  "clears a refused batch only for a stored single made after it with its role: $single",
+  async ({ at, role, settles }) => {
+    const [a = "", b = ""] = ["a".repeat(64), "b".repeat(64)];
+    const item = (
+      id: string,
+      people: string[],
+      created: number,
+      itemRole: string,
+      extra: Record<string, unknown>,
+    ) =>
+      ({
+        event: {
+          id,
+          kind: 9000,
+          created_at: created,
+          tags: [
+            ["h", "channel"],
+            ...people.map((key) => ["p", key]),
+            ["role", itemRole],
+          ],
+        },
+        ...extra,
+      }) as unknown as OutgoingEvent;
+    // A refused batch for both, a failed single for B, and a stored single
+    // for A that the authority may have decided long ago.
+    const batch = item("batch", [a, b], 200, "member", {
+      recovery: { key: "member-add:batch:1", value: "1" },
+      delivery: "failed",
+    });
+    const failedB = item("single-b", [b], 201, "member", {
+      delivery: "failed",
+    });
+    const storedA = item("single-a", [a], at, role, { acknowledged: true });
+    const acknowledge = vi.fn(async () => {});
+    const session = {
+      outbox: { snapshot: () => [batch, failedB], acknowledge },
+      channels: {
+        list: () => ({ channels: [{ id: "channel", members: [] }] }),
+      },
+      additionRequested: (id: string) => id === "single-a",
+    } as unknown as RelaySession;
+    await settleBatchAdditions(session, "channel", {
+      snapshot: () => [batch, failedB, storedA],
+      subscribe: () => () => {},
+    });
+    expect(acknowledge).toHaveBeenCalledTimes(settles ? 1 : 0);
   },
 );
