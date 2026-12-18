@@ -280,3 +280,37 @@ it("retries live mentions whose setup never got EOSE on its own backoff, which a
     h.owner.dispose();
   }
 });
+
+it("lets a manual retry ask again for live mentions that have no retry of their own pending", async () => {
+  vi.useFakeTimers();
+  const h = setup([9, 40002], () => 1);
+  try {
+    await h.socket.auth();
+    await vi.waitFor(() => expect(mentionRequests(h.socket)).toHaveLength(1));
+    const [first] = mentionRequests(h.socket);
+    assert.exists(first);
+    // Quota refusals go through the route's ordinary failure path until its
+    // automatic retries are spent.
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const latest = mentionRequests(h.socket).at(-1);
+      assert.exists(latest);
+      await h.socket.receive([
+        "CLOSED",
+        latest[1],
+        "rate-limited: quota exceeded; retry in 1s",
+      ]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      if (mentionRequests(h.socket).at(-1) === latest) break;
+    }
+    const settled = mentionRequests(h.socket).length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(mentionRequests(h.socket)).toHaveLength(settled);
+    const before = mentionRequests(h.socket).length;
+    h.owner.retry();
+    await vi.waitFor(() =>
+      expect(mentionRequests(h.socket).length).toBeGreaterThan(before),
+    );
+  } finally {
+    h.owner.dispose();
+  }
+});

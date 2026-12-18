@@ -2994,8 +2994,9 @@ export function subscribeRelayTraffic(
         replayStopped = false;
         for (const route of routes.values()) {
           if (route.status !== "error") continue;
-          // Live mentions keep their own jittered retry (NIP-LM).
-          if (route.id === "mentions") continue;
+          // Live mentions waiting on their own jittered retry (NIP-LM) keep
+          // it; one with no retry pending is retried here like any route.
+          if (route.id === "mentions" && mentionsRetry) continue;
           route.status = "pending";
           route.count = 0;
           route.counts = new Map();
