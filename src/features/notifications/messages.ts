@@ -278,10 +278,12 @@ export function bindMessageNotifications(
               attention.status === "ineligible" ||
               owned.quietAgentIncoming(message, !!attention.mentioned)
             ) {
+              // Not a mention now (ineligible, or a quiet agent that would
+              // still count a mention): a later copy that is one may alert.
               if (
                 !attention.mentioned &&
-                attention.status !== "ineligible" &&
-                !owned.quietAgentIncoming(message, true, true)
+                (attention.status === "ineligible" ||
+                  !owned.quietAgentIncoming(message, true, true))
               )
                 if (!submitted) suppressNonMention(message.messageId);
               return false;

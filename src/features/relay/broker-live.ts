@@ -381,6 +381,7 @@ export function subscribeBrokerTraffic(
                       "membership",
                       "observer",
                       "presence",
+                      "mentions",
                     ].includes(route.id),
               ) ||
               snapshot.routes.length > 512 ||

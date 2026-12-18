@@ -226,6 +226,60 @@ it("reads mentions on the recovery tick as NIP-LM's safety net, with Activity ne
     vi.useRealTimers();
   }
 });
+it("retires a pending safety-net read when Activity's full read takes over, so no settled row goes back to updating", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const h = setup(false, true);
+    h.admit([h.viewer.pubkey, h.alice.pubkey]);
+    const dropped = message(h.alice, "room", "@team dropped", 25, [
+      ["g", "33333333-3333-4333-8333-333333333333"],
+    ]);
+    const mentionReads = () =>
+      h.calls.filter((call) => call.filters[0]?.["#t"]);
+    // The periodic read is out when Activity opens a second later.
+    void h.session.inboxFeed.readMentions();
+    await vi.waitFor(() => expect(mentionReads()).toHaveLength(1));
+    const periodic = mentionReads()[0];
+    vi.setSystemTime(Date.now() + 1000);
+    const opened = h.session.inboxFeed.ensure();
+    const direct = () =>
+      h.calls.findIndex(
+        (call) => call.filters[0]?.["#p"] && !call.filters[0]?.["#t"],
+      );
+    await vi.waitFor(() => expect(direct()).not.toBe(-1));
+    h.calls.splice(direct(), 1)[0]?.pending.resolve([]);
+    await vi.waitFor(() => expect(mentionReads()).toHaveLength(2));
+    mentionReads()[1]?.pending.resolve([dropped]);
+    await opened;
+    expect(h.session.inboxFeed.snapshot()).toMatchObject({
+      status: "ready",
+      incomplete: [],
+    });
+    // The retired read's late answer marks nothing again.
+    periodic?.pending.resolve([dropped]);
+    await flush();
+    expect(h.session.inboxFeed.snapshot()).toMatchObject({
+      status: "ready",
+      incomplete: [],
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("folds a safety-net tick into Activity's full read already in flight", async () => {
+  const h = setup(false, true);
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  const opened = h.session.inboxFeed.ensure();
+  const tick = h.session.inboxFeed.readMentions();
+  (await take(h, 9)).resolve([]);
+  (await take(h, 9)).resolve([]);
+  await opened;
+  await tick;
+  // One mentions read between them: the tick joined the refresh.
+  expect(
+    h.query.mock.calls.filter(([filters]) => filters[0]?.["#t"]),
+  ).toHaveLength(1);
+});
 it("reads no group mentions where the relay doesn't advertise them for the reader", async () => {
   const h = setup();
   h.admit([h.viewer.pubkey, h.alice.pubkey]);

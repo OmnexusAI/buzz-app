@@ -426,6 +426,52 @@ it("in-place interests fence removed/readded channel frames but retain unchanged
   }
 });
 
+it("keeps the stream through the mentions route's pending and live status deltas, then delivers a live mention", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const t = await connectBrokerTransport();
+  const owner = required(t.subscribe)(f.callbacks);
+  const delta = (status: "pending" | "live") =>
+    f.frame("state-delta", {
+      status: "connected",
+      removed: [],
+      interestRevision: 0,
+      routes: [{ id: "mentions", status, replay: "unknown" }],
+    });
+  try {
+    f.accept(0);
+    await tick();
+    delta("pending");
+    delta("live");
+    await tick();
+    expect(f.snapshots.at(-1)).toMatchObject({
+      status: "connected",
+      routes: expect.arrayContaining([
+        expect.objectContaining({ id: "mentions", status: "live" }),
+      ]),
+    });
+    expect(f.snapshots.at(-1)).not.toHaveProperty(
+      "error",
+      "Invalid live status delta",
+    );
+    const mention = message(keypair(), "a", "@team look", 1700000000, [
+      ["g", "33333333-3333-4333-8333-333333333333"],
+    ]);
+    f.frame("traffic", {
+      event: mention,
+      provenance: { phase: "live", channelId: "a", mention: true },
+      interestRevision: 0,
+    });
+    await tick();
+    expect(f.callbacks.receive).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: mention.id })],
+      { phase: "live", channelId: "a", mention: true },
+    );
+  } finally {
+    owner.dispose();
+  }
+});
+
 it("delivers a live mention stamped with an older interest revision for a channel just joined, still verifying it", async () => {
   const f = fixture();
   const t = await connectBrokerTransport();

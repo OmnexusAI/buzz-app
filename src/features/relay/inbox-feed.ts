@@ -184,9 +184,14 @@ export function createInboxFeed({
       },
     );
   }
+  /** The safety net's standalone mentions read, which a full refresh
+   * retires: refresh reads the same mentions and settles their overlays. */
+  let standalone: AbortController | undefined;
   async function refresh() {
     if (closed) return;
     if (work) return work;
+    standalone?.abort();
+    standalone = undefined;
     requested = true;
     const generation = epoch;
     const owned = new AbortController();
@@ -296,17 +301,21 @@ export function createInboxFeed({
       if (closed || !groupMentions) return;
       // Activity in use: the full read, which settles each recovered
       // message's edits and deletions before Activity shows its body.
-      if (requested && snapshot.status !== "idle") {
+      if (work || (requested && snapshot.status !== "idle")) {
         await refresh();
         return;
       }
       // Otherwise the mentions read alone: what it recovers is marked
       // incomplete, and Activity's first read settles it.
+      standalone?.abort();
       const owned = new AbortController();
+      standalone = owned;
       const generation = epoch;
       try {
         await mentionsOfMe(owned.signal, (events) => {
-          if (closed || generation !== epoch) return;
+          // Retired by a refresh that took over: it reads these itself.
+          if (closed || generation !== epoch || owned.signal.aborted || work)
+            return;
           const ids = project(events).map((event) => event.id);
           if (ids.length)
             publish({
@@ -317,6 +326,8 @@ export function createInboxFeed({
         });
       } catch {
         // The next period reads again.
+      } finally {
+        if (standalone === owned) standalone = undefined;
       }
     },
     stale() {
