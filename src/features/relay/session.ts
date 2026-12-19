@@ -1996,19 +1996,22 @@ export function createRelaySession(
   const relayGroupMentions = new Set<string>();
   const groupMentionMarks = transport?.mentionReaderGroups
     ? Object.freeze({
+        /** Records the marks; unread classifies the held rows again only
+         * on `reclassify`, so a caller can guard their previews first. */
         mark(ids: readonly string[]) {
-          const added = ids.filter((id) => !relayGroupMentions.has(id));
           for (const id of ids) {
             relayGroupMentions.delete(id);
             relayGroupMentions.add(id);
           }
-          // Evidence indexed before the mark, from a channel window or the
-          // live stream, said it didn't mention the viewer.
-          if (added.length) unread.relayMentionsMarked(added);
           for (const id of relayGroupMentions) {
             if (relayGroupMentions.size <= RELAY_GROUP_MENTIONS_KEPT) break;
             relayGroupMentions.delete(id);
           }
+        },
+        // Evidence indexed before the mark, from a channel window or the
+        // live stream, said it didn't mention the viewer.
+        reclassify(ids: readonly string[]) {
+          if (ids.length) unread.relayMentionsMarked(ids);
         },
         has: (id: string) => relayGroupMentions.has(id),
       })

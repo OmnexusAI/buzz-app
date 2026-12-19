@@ -60,9 +60,11 @@ export function createInboxFeed({
   ) => Promise<readonly RelayEvent[]>;
   /** Where the relay advertises `live_mentions.reader_groups`: `mark`
    * records events its mentions-of-me read returned, which mention the viewer
-   * by construction, before unread classifies them; `has` asks. */
+   * by construction, before unread classifies them; `reclassify` has unread
+   * classify rows it already held again; `has` asks. */
   groupMentions?: Readonly<{
     mark: (ids: readonly string[]) => void;
+    reclassify: (ids: readonly string[]) => void;
     has: (id: string) => boolean;
   }>;
   notify?: (listener: () => void) => void;
@@ -206,12 +208,17 @@ export function createInboxFeed({
               },
               owned.signal,
               (events) => {
-                groupMentions.mark(
-                  events.flatMap((event) =>
-                    event.tags.some(([name]) => name === "g") ? [event.id] : [],
-                  ),
+                // Marked first, so these rows are admitted and marked
+                // incomplete; then unread classifies held rows again, with
+                // their previews already guarded.
+                const marked = events.flatMap((event) =>
+                  event.tags.some(([name]) => name === "g") ? [event.id] : [],
                 );
+                // Only rows not marked before need classifying again.
+                const added = marked.filter((id) => !groupMentions.has(id));
+                groupMentions.mark(marked);
                 pending(events);
+                groupMentions.reclassify(added);
               },
             )),
           );

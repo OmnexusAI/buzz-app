@@ -166,6 +166,35 @@ it("reads mentions of the viewer's groups through the relay's mentions-of-me fil
     h.session.unread.inbox().items.map((item) => item.messageId),
   ).not.toContain(stray.id);
 });
+it("guards a retained group message's preview before unread classifies it again from the group mentions read", async () => {
+  const h = setup(false, true);
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  const grouped = message(h.alice, "room", "@team original", 25, [
+    ["g", "33333333-3333-4333-8333-333333333333"],
+  ]);
+  // The channel copy first, with no group known.
+  h.live.receive([grouped]);
+  await flush();
+  let unguarded = false;
+  h.session.unread.subscribeInbox(() => {
+    if (
+      h.session.unread.attention("room", grouped.id).mentioned &&
+      !h.session.inboxFeed.snapshot().incomplete.includes(grouped.id)
+    )
+      unguarded = true;
+  });
+  const work = h.session.inboxFeed.ensure();
+  (await take(h, 9)).resolve([]);
+  await vi.waitFor(() =>
+    expect(h.calls.some((call) => call.filters[0]?.["#t"])).toBe(true),
+  );
+  h.calls.find((call) => call.filters[0]?.["#t"])?.pending.resolve([grouped]);
+  await work;
+  expect(h.session.unread.attention("room", grouped.id)).toMatchObject({
+    mentioned: true,
+  });
+  expect(unguarded).toBe(false);
+});
 it("reads no group mentions where the relay doesn't advertise them for the reader", async () => {
   const h = setup();
   h.admit([h.viewer.pubkey, h.alice.pubkey]);
