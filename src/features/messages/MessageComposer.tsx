@@ -231,6 +231,7 @@ import {
   type MentionDraft,
   type MentionRecipient,
 } from "./mention-draft";
+import { draftHasContent, sameDraftContent } from "./draft-content";
 import { useShowingDraft } from "./draft-places";
 import { normalizeName } from "../search/person-match";
 import { ComposerAccessories } from "../conversation/ComposerAccessories";
@@ -811,18 +812,9 @@ function routedKey(agents: readonly MentionRecipient[]) {
   return JSON.stringify(agents.map(({ pubkey, name }) => ({ pubkey, name })));
 }
 
-/** No text, mention, chat card, GIF or plugin chip: nothing the user has put
- * in yet. */
-function untouchedDraft(draft: MentionDraft) {
-  return (
-    !draft.text &&
-    !draft.recipients.length &&
-    !draft.chips?.length &&
-    !draft.chatCards?.length &&
-    !draft.gifs?.length &&
-    !draft.forward
-  );
-}
+/** Nothing the user has put in yet, not even a space. */
+const untouchedDraft = (draft: MentionDraft) =>
+  !draftHasContent(draft, { whitespace: true });
 
 /** The link that opens a conversation, or a thread in it. */
 function conversationLink(channelId: string, threadRootId?: string) {
@@ -2639,10 +2631,7 @@ function Composer({
           setPicks(recoveredPicks ?? {});
         return;
       }
-      const empty =
-        !valueRef.current.text.trim() &&
-        !valueRef.current.recipients.length &&
-        !composerMarkdown(valueRef.current).trim();
+      const empty = !draftHasContent(valueRef.current);
       // An explicit successful recovery may replace only the cleared follow-up,
       // never a meaningful unsaved edit. Ordinary external revisions keep their
       // conflict behavior. The storage notification may have just backed up
@@ -4631,6 +4620,7 @@ function Composer({
       !captured.forward &&
       !captured.chatCards?.length &&
       !captured.gifs?.length &&
+      !captured.chips?.length &&
       !capturedAttachments.length &&
       captured.text.trim().startsWith("/")
         ? captured.text.trim()
@@ -5361,13 +5351,7 @@ function Composer({
             const cleared = (raw: string | null | undefined) => {
               if (!raw) return false;
               try {
-                const draft = mentionDraft(JSON.parse(raw));
-                return (
-                  !draft.text.trim() &&
-                  !draft.recipients.length &&
-                  !draft.forward &&
-                  !composerMarkdown(draft).trim()
-                );
+                return !draftHasContent(mentionDraft(JSON.parse(raw)));
               } catch {
                 return false;
               }
@@ -5375,16 +5359,8 @@ function Composer({
             if (
               live.current &&
               !cleared(JSON.stringify(valueRef.current)) &&
-              (valueRef.current.text !== next.text ||
-                JSON.stringify(valueRef.current.recipients) !==
-                  JSON.stringify(next.recipients) ||
-                JSON.stringify(valueRef.current.chatCards ?? []) !==
-                  JSON.stringify(next.chatCards ?? []) ||
-                JSON.stringify(valueRef.current.forward) !==
-                  JSON.stringify(next.forward) ||
-                JSON.stringify(valueRef.current.gifs ?? []) !==
-                  JSON.stringify(next.gifs ?? [])) &&
-              draftRevision(valueRef.current) !== capturedRevision
+              !sameDraftContent(valueRef.current, next) &&
+              JSON.stringify(valueRef.current) !== capturedRevision
             )
               return "conflict";
             if (
@@ -5397,16 +5373,8 @@ function Composer({
               ) &&
               !(
                 live.current &&
-                current === draftRevision(valueRef.current) &&
-                valueRef.current.text === next.text &&
-                JSON.stringify(valueRef.current.recipients) ===
-                  JSON.stringify(next.recipients) &&
-                JSON.stringify(valueRef.current.chatCards ?? []) ===
-                  JSON.stringify(next.chatCards ?? []) &&
-                JSON.stringify(valueRef.current.forward) ===
-                  JSON.stringify(next.forward) &&
-                JSON.stringify(valueRef.current.gifs ?? []) ===
-                  JSON.stringify(next.gifs ?? [])
+                current === JSON.stringify(valueRef.current) &&
+                sameDraftContent(valueRef.current, next)
               )
             )
               return "conflict";
