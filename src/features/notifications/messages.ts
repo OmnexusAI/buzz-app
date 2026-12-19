@@ -158,17 +158,6 @@ export function bindMessageNotifications(
       !closed &&
       bound.get(id) === entry &&
       communities.retained(scope)?.session === owned;
-    // Messages whose alert was cancelled only because they weren't a mention
-    // of the viewer then (mute, or a quiet agent): if a later copy shows them
-    // to be one, that copy alerts once under its own key.
-    const suppressedAsNonMention = new Set<string>();
-    const suppressNonMention = (messageId: string) => {
-      suppressedAsNonMention.add(messageId);
-      if (suppressedAsNonMention.size > 512) {
-        const oldest = suppressedAsNonMention.values().next().value;
-        if (oldest) suppressedAsNonMention.delete(oldest);
-      }
-    };
     const receive: IncomingListener = (messages) => {
       for (const message of messages) {
         if (!valid()) return;
@@ -186,17 +175,6 @@ export function bindMessageNotifications(
         // attention; admission waits until the lookup decides it.
         const category =
           attention.category ?? (attention.pending ? "thread" : undefined);
-        // The category as it stands at each check and at submission: a reply
-        // first seen as thread attention becomes a mention when the live
-        // mentions subscription shows it names a group the viewer is in, and
-        // its one alert follows that.
-        const current = () => {
-          const now = owned.unread.attention(
-            message.channelId,
-            message.messageId,
-          );
-          return now.category ?? (now.pending ? "thread" : category);
-        };
         const soloReply =
           category === "mention"
             ? localSoloAgentReply(
@@ -233,16 +211,11 @@ export function bindMessageNotifications(
         const sender = message.workflowOwnerId
           ? () => "person" as const
           : () => check(author());
-        let submitted = false;
         void notifications.admit(
-          current,
+          category,
           labels[category],
           {
-            sourceKey:
-              attention.mentioned &&
-              suppressedAsNonMention.has(message.messageId)
-                ? `${message.messageId}:mention`
-                : message.messageId,
+            sourceKey: message.messageId,
             target: {
               version: 1,
               kind: "conversation",
@@ -277,17 +250,8 @@ export function bindMessageNotifications(
             if (
               attention.status === "ineligible" ||
               owned.quietAgentIncoming(message, !!attention.mentioned)
-            ) {
-              // Not a mention now (ineligible, or a quiet agent that would
-              // still count a mention): a later copy that is one may alert.
-              if (
-                !attention.mentioned &&
-                (attention.status === "ineligible" ||
-                  !owned.quietAgentIncoming(message, true, true))
-              )
-                if (!submitted) suppressNonMention(message.messageId);
+            )
               return false;
-            }
             if (category === "mention") {
               const current = localSoloAgentReply(
                 localActivity,
@@ -334,10 +298,8 @@ export function bindMessageNotifications(
               if (
                 !preferences.cached &&
                 preferences.data?.muted.includes(message.channelId)
-              ) {
-                if (!submitted) suppressNonMention(message.messageId);
+              )
                 return false;
-              }
               if (
                 preferences.status !== "ready" &&
                 preferences.status !== "unsupported"
@@ -346,14 +308,11 @@ export function bindMessageNotifications(
             }
             const whileViewing =
               notifications.snapshot().preferences.notifyWhileViewing;
-            // No category, as for a reply a lookup found no root for: not a
-            // mention now, so a later copy that is one may alert.
-            if (!attention.pending && attention.category === undefined) {
-              if (!attention.mentioned && !submitted)
-                suppressNonMention(message.messageId);
+            if (
+              (!attention.pending && attention.category !== category) ||
+              (!whileViewing && attention.viewing)
+            )
               return false;
-            }
-            if (!whileViewing && attention.viewing) return false;
             if (
               sync.status === "loading" ||
               sync.status === "error" ||
@@ -367,13 +326,10 @@ export function bindMessageNotifications(
             // not cancel the alert; a read row no longer in view stays quiet.
             return attention.unread || (whileViewing && attention.viewing);
           },
-          () => {
-            // Submitted: a later cancel (a sound recheck) is no longer one
-            // that kept this alert from showing.
-            submitted = true;
-            return messageNotificationText(
+          () =>
+            messageNotificationText(
               message,
-              current() ?? category,
+              category,
               owned.channels
                 .list()
                 .channels.find((item) => item.id === message.channelId),
@@ -390,8 +346,7 @@ export function bindMessageNotifications(
               ),
               owned.unread.attention(message.channelId, message.messageId)
                 .viaGroup,
-            );
-          },
+            ),
         );
       }
     };

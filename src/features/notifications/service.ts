@@ -72,8 +72,7 @@ declare module "@deepseek-ai/cordis" {
   }
 }
 type Candidate = {
-  /** The category as it stands now; undefined while it is still unknown. */
-  category: () => string | undefined;
+  category: string;
   target: OpenTarget;
   viewer: string;
   expires: number;
@@ -437,19 +436,11 @@ export class NotificationsService extends Service implements Notifications {
       item.valid() &&
       this.authorized(item.target) &&
       this.state.preferences.enabled &&
-      this.categoryAllowed(item.category()) &&
+      this.state.preferences.categories[item.category] !== false &&
       this.gated(item.target)
     );
   }
-  /** A category still unknown is judged once it is known. */
-  private categoryAllowed(category: string | undefined) {
-    return (
-      category === undefined ||
-      this.state.preferences.categories[category] !== false
-    );
-  }
-  private soundEnabled(category: string | undefined) {
-    if (category === undefined) return false;
+  private soundEnabled(category: string) {
     return (
       this.state.preferences.sound &&
       resolveCategorySound(this.state.preferences.sounds, category) !== "silent"
@@ -507,7 +498,7 @@ export class NotificationsService extends Service implements Notifications {
     // Restoring the setting before submission resolves must not resurrect it.
     for (const decision of this.sounding) {
       if (
-        !this.soundEnabled(decision.item.category()) ||
+        !this.soundEnabled(decision.item.category) ||
         !this.allowed(decision.item) ||
         decision.item.eligible() === false
       )
@@ -575,13 +566,9 @@ export class NotificationsService extends Service implements Notifications {
       },
     });
   }
-  /** Session-owned producers supply existing attention/access facts, never new read intent.
-   * `category` is a category key, or for a built-in message alert whose
-   * category isn't known yet, a function read at every check: undefined
-   * keeps the alert waiting, under the same cancellation, expiry and
-   * dedupe, and preferences apply to whatever it returns. */
+  /** Session-owned producers supply existing attention/access facts, never new read intent. */
   async admit(
-    category: string | (() => string | undefined),
+    category: string,
     label: string,
     input: NotificationInput,
     valid: () => boolean,
@@ -607,8 +594,7 @@ export class NotificationsService extends Service implements Notifications {
       "scope" in target && target.scope
         ? target.scope.communityOrigin
         : "local";
-    const source =
-      typeof category !== "string" || builtIn(category) ? "message" : category;
+    const source = builtIn(category) ? "message" : category;
     const key = JSON.stringify([scope, source, input.sourceKey]);
     const now = Date.now();
     this.revalidate();
@@ -616,7 +602,7 @@ export class NotificationsService extends Service implements Notifications {
       if (expires <= now) this.seen.delete(id);
     if (this.seen.has(key)) return false;
     const item: Candidate = {
-      category: typeof category === "string" ? () => category : category,
+      category,
       target,
       viewer,
       valid,
@@ -690,15 +676,12 @@ export class NotificationsService extends Service implements Notifications {
         if (item.eligible() === false) this.pending.delete(item);
         return;
       }
-      const category = item.category();
-      // Not known yet: it keeps waiting.
-      if (category === undefined) return;
       // One attempt. A rejected/unknown OS submission is reported, never retried.
       this.pending.delete(item);
       // The item is out of `pending`, so register its audio decision for
       // sticky cancellation by `revalidate` while the submission is
       // outstanding. Sound off at submission means no decision at all.
-      const decision = this.soundEnabled(category)
+      const decision = this.soundEnabled(item.category)
         ? { item, cancelled: false }
         : null;
       if (decision) this.sounding.add(decision);
@@ -719,7 +702,7 @@ export class NotificationsService extends Service implements Notifications {
             void this.navigation
               .open(
                 item.target,
-                builtIn(category) ? { focus: "composer" } : undefined,
+                builtIn(item.category) ? { focus: "composer" } : undefined,
               )
               .catch(this.reportError);
           },
@@ -744,12 +727,12 @@ export class NotificationsService extends Service implements Notifications {
         decision &&
         !decision.cancelled &&
         generation === this.generation &&
-        this.soundEnabled(item.category()) &&
+        this.soundEnabled(item.category) &&
         this.allowed(item) &&
         item.eligible() === true
       )
         this.playSound(
-          resolveCategorySound(this.state.preferences.sounds, category),
+          resolveCategorySound(this.state.preferences.sounds, item.category),
         );
     } catch (error) {
       this.pending.delete(item);

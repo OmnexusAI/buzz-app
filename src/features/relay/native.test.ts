@@ -348,6 +348,18 @@ it.each([
       supported_extensions: ["buzz-live-mentions"],
       live_mentions: {
         reader_groups: {
+          marker: { tag: "t", value: "buzz:other" },
+          kinds: [9, 40002],
+        },
+      },
+    },
+    undefined,
+  ],
+  [
+    {
+      supported_extensions: ["buzz-live-mentions"],
+      live_mentions: {
+        reader_groups: {
           marker: { tag: "t", value: "buzz:mentions-groups" },
           kinds: [9, 40002, 40003, 45001, 45003],
         },

@@ -246,9 +246,6 @@ import {
 const EMPTY_LOCAL_WRITES: readonly OutgoingEvent[] = Object.freeze([]);
 /** Group mentions the relay's mentions-of-me read returned, kept by id. */
 const RELAY_GROUP_MENTIONS_KEPT = 2000;
-/** How often the mentions-of-me history is read again behind the live
- * subscription (NIP-LM safety net). */
-export const MENTIONS_SAFETY_NET_INTERVAL = 5 * 60_000;
 
 export type EventViewSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
@@ -1997,29 +1994,21 @@ export function createRelaySession(
   // Events the relay's mentions-of-me read returned for a group the viewer
   // is in: they mention the viewer by construction. Bounded, oldest first out.
   const relayGroupMentions = new Set<string>();
-  // The next NIP-LM safety-net read: each period is jittered by ±20%, so a
-  // fleet that reconnected together doesn't read together.
-  const mentionsPeriod = () =>
-    MENTIONS_SAFETY_NET_INTERVAL * (0.8 + Math.random() * 0.4);
-  let mentionsDueAt = Date.now() + mentionsPeriod();
   const groupMentionMarks = transport?.mentionReaderGroups
     ? Object.freeze({
-        mark(ids: readonly string[], reclassify = true) {
+        mark(ids: readonly string[]) {
           const added = ids.filter((id) => !relayGroupMentions.has(id));
           for (const id of ids) {
             relayGroupMentions.delete(id);
             relayGroupMentions.add(id);
           }
+          // Evidence indexed before the mark, from a channel window or the
+          // live stream, said it didn't mention the viewer.
+          if (added.length) unread.relayMentionsMarked(added);
           for (const id of relayGroupMentions) {
             if (relayGroupMentions.size <= RELAY_GROUP_MENTIONS_KEPT) break;
             relayGroupMentions.delete(id);
           }
-          // Evidence indexed before the mark, from a channel window or the
-          // live stream, said it didn't mention the viewer.
-          if (reclassify && added.length) unread.relayMentionsMarked(added);
-        },
-        reclassify(ids: readonly string[]) {
-          if (ids.length) unread.relayMentionsMarked(ids);
         },
         has: (id: string) => relayGroupMentions.has(id),
       })
@@ -5764,15 +5753,6 @@ export function createRelaySession(
     },
     receive(events, provenance) {
       if (closed) return;
-      // The live mentions-of-me subscription delivers only mentions of the
-      // viewer: one naming a group is theirs by construction, before unread
-      // classifies it.
-      if (provenance?.mention && groupMentionMarks)
-        groupMentionMarks.mark(
-          events.flatMap((event) =>
-            event.tags.some(([name]) => name === "g") ? [event.id] : [],
-          ),
-        );
       receiveSidebar(events);
       reminders?.receive(events);
       const candidates = new Set<string>();
@@ -5793,13 +5773,9 @@ export function createRelaySession(
             }
             matchesChannel = true;
           }
-          // The mentions subscription's copy can follow the channel's own,
-          // which didn't yet know it mentions the viewer; the notification
-          // service still admits one alert per message.
           if (
             matchesChannel &&
-            (provenance.mention ||
-              recent.peek(event.id)?.incoming !== "live") &&
+            recent.peek(event.id)?.incoming !== "live" &&
             !localEvidence().has(event.id)
           )
             candidates.add(event.id);
@@ -6103,14 +6079,6 @@ export function createRelaySession(
         Date.now() - unreadRepairedAt >= UNREAD_BACKSTOP_INTERVAL
       )
         repairUnread();
-      // NIP-LM: live mentions can be dropped silently, so their history is
-      // read again on a fixed period as a safety net.
-      if (groupMentionMarks && Date.now() >= mentionsDueAt) {
-        mentionsDueAt = Date.now() + mentionsPeriod();
-        // The mentions-of-me read itself, whether or not Activity was ever
-        // opened; `#p` history, overlays and reactions stay with Inbox.
-        void inboxFeed.readMentions();
-      }
     },
     denied(channelId, reason) {
       if (!closed) channels.denyChannel(channelId, new Error(reason));

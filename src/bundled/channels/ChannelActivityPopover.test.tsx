@@ -33,11 +33,7 @@ afterEach(cleanup);
 
 const settled: InboxFeedSnapshot = { status: "ready", incomplete: [] };
 // No message's edits or deletions are still being checked.
-const settledFeed = {
-  snapshot: () => settled,
-  subscribe: () => () => {},
-  settle: async () => {},
-};
+const settledFeed = { snapshot: () => settled, subscribe: () => () => {} };
 
 test("closes activity while its row exits and does not reopen on re-entry", async () => {
   const user = userEvent.setup();
@@ -575,107 +571,6 @@ test("a mention whose edits or deletions are unchecked shows the Inbox placehold
     for (const read of reads) read.resolve([]);
     feed.dispose();
   }
-});
-
-test("opening activity starts the checks its mention and its thread's latest reply wait on, and neither shows an unchecked body", async () => {
-  const user = userEvent.setup();
-  const mention: MentionActivityItem = {
-    channelId: "studio",
-    messageId: "mention",
-    authorId: "sam",
-    createdAt: 2,
-    preview: "@team mention body",
-  };
-  const thread: ThreadActivityItem = {
-    channelId: "studio",
-    rootId: "thread",
-    latestMessageId: "reply",
-    authorId: "sam",
-    createdAt: 1,
-    preview: "original reply body",
-    unreadCount: 1,
-  };
-  const snapshot: ThreadActivitySnapshot = {
-    channelId: "studio",
-    items: [thread],
-    mentions: [mention],
-    coverage: "observed",
-    freshness: "observed",
-  };
-  // Both were recovered by the safety net and wait on their checks, which
-  // the feed holds open until released.
-  let feedSnapshot: InboxFeedSnapshot = {
-    status: "idle",
-    incomplete: ["mention", "reply"],
-  };
-  const listeners = new Set<() => void>();
-  let release!: () => void;
-  const checks = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const settle = vi.fn(async (ids: readonly string[]) => {
-    await checks;
-    feedSnapshot = {
-      ...feedSnapshot,
-      incomplete: feedSnapshot.incomplete.filter((id) => !ids.includes(id)),
-    };
-    for (const listener of listeners) listener();
-  });
-  const profiles = new Map([["sam", { name: "Sam" }]]);
-  const session = {
-    agentChoices: { snapshot: () => ({ identities: [] }) },
-    unread: {
-      activity: () => snapshot,
-      inbox: () => ({
-        status: "ready" as const,
-        items: [],
-        freshness: "unknown" as const,
-      }),
-      subscribeInbox: () => () => {},
-      subscribeActivity: () => () => {},
-    },
-    profiles: {
-      snapshot: () => profiles,
-      subscribe: () => () => {},
-      ensure: async () => {},
-    },
-    inboxFeed: {
-      snapshot: () => feedSnapshot,
-      subscribe: (listener: () => void) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      settle,
-    },
-  } as unknown as RelaySession;
-  render(
-    <ChannelActivityPopover
-      session={session}
-      channelId="studio"
-      channelName="Studio"
-      trigger={<Button>Activity</Button>}
-      onOpenThread={vi.fn()}
-      onOpenMention={vi.fn()}
-    />,
-  );
-  screen.getByRole("button", { name: "Activity" }).focus();
-  await user.keyboard("{Enter}");
-  const popup = await screen.findByRole("dialog", {
-    name: "Activity in Studio",
-  });
-  // While the checks run, neither row shows its unchecked body.
-  await waitFor(() => expect(settle).toHaveBeenCalled());
-  expect(popup).not.toHaveTextContent("original reply body");
-  expect(popup).not.toHaveTextContent("@team mention body");
-  // Once they settle, both previews update, with Activity never opened.
-  await act(async () => {
-    release();
-    await checks;
-  });
-  await waitFor(() => {
-    expect(popup).toHaveTextContent("original reply body");
-    expect(popup).toHaveTextContent("@team mention body");
-  });
 });
 
 test("working agents open their thread when linked, otherwise the conversation", async () => {

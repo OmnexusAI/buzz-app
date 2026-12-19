@@ -106,46 +106,38 @@ export const LIVE_RESUME_LAG = RELAY_TIMESTAMP_DRIFT_SECS + 60;
  * earlier replays nothing. */
 export const OBSERVER_SKEW_SECS = 300;
 
+/** Whether the relay's mentions-of-me read also returns mentions of the
+ * reader's groups: NIP-11 lists `buzz-live-mentions`, and `live_mentions`
+ * carries `reader_groups` with the `buzz:mentions-groups` marker and its
+ * kinds, including a chat or forum kind the app reads. The relay sends it
+ * only while group mentions are switched on. */
+export function readerGroupMentions(info: Record<string, unknown>): boolean {
+  if (
+    !Array.isArray(info.supported_extensions) ||
+    !info.supported_extensions.includes("buzz-live-mentions")
+  )
+    return false;
+  const live = info.live_mentions;
+  if (!live || typeof live !== "object") return false;
+  const groups = (live as Record<string, unknown>).reader_groups;
+  if (!groups || typeof groups !== "object" || Array.isArray(groups))
+    return false;
+  const { marker, kinds } = groups as Record<string, unknown>;
+  return (
+    !!marker &&
+    typeof marker === "object" &&
+    (marker as Record<string, unknown>).tag === "t" &&
+    (marker as Record<string, unknown>).value === "buzz:mentions-groups" &&
+    Array.isArray(kinds) &&
+    [9, 40002].some((kind) => kinds.includes(kind))
+  );
+}
 /** How far live replay must reach back on this relay. A released scheduled
  * message keeps its created_at but can be stored up to `release_window` later,
  * so any reader's overlap covers that window plus the shared minute, never less
  * than the relay's timestamp drift allows. Any window a relay listing NIP-SL
  * advertises counts, even where the descriptor is otherwise incomplete, up to
  * `SCHEDULE_MAX_RELEASE_WINDOW_SECS`. */
-/** The marker pair of a live mentions-of-me subscription that also carries
- * mentions of the reader's groups (NIP-LM with Mentionable groups r6). */
-export const LIVE_MENTIONS_MARKER = ["buzz:mentions", "buzz:mentions-groups"];
-/** Message kinds for reading mentions of the reader's groups, where the relay
- * serves them: NIP-11 lists `buzz-live-mentions`, and `live_mentions` carries
- * `reader_groups` with the `buzz:mentions-groups` marker and its kinds, which
- * the relay sends only while group mentions are switched on. The chat and
- * forum kinds the app reads that it lists; otherwise undefined, and the app
- * reads no group mentions through the relay. */
-export function liveMentionKinds(
-  info: Record<string, unknown>,
-): readonly number[] | undefined {
-  if (
-    !Array.isArray(info.supported_extensions) ||
-    !info.supported_extensions.includes("buzz-live-mentions")
-  )
-    return undefined;
-  const live = info.live_mentions;
-  if (!live || typeof live !== "object") return undefined;
-  const groups = (live as Record<string, unknown>).reader_groups;
-  if (!groups || typeof groups !== "object" || Array.isArray(groups))
-    return undefined;
-  const { marker, kinds } = groups as Record<string, unknown>;
-  if (
-    !marker ||
-    typeof marker !== "object" ||
-    (marker as Record<string, unknown>).tag !== "t" ||
-    (marker as Record<string, unknown>).value !== LIVE_MENTIONS_MARKER[1] ||
-    !Array.isArray(kinds)
-  )
-    return undefined;
-  const read = [9, 40002].filter((kind) => kinds.includes(kind));
-  return read.length ? Object.freeze(read) : undefined;
-}
 export function liveReplayLag(info: Record<string, unknown>) {
   if (
     !Array.isArray(info.supported_extensions) ||
@@ -288,9 +280,6 @@ export type LiveSnapshot = Readonly<{
 /** Transport provenance, not a history-completeness claim or permission to alert. */
 export type LiveProvenance = Readonly<{
   phase: "replay" | "live";
-  /** The live mentions-of-me subscription delivered it: it mentions the
-   * viewer, directly or through a group they're in. */
-  mention?: true;
   channelId?: string;
   /** Original wire scope for ambiguous channel traffic; never alert attribution. */
   sourceChannels?: readonly string[];
@@ -318,7 +307,6 @@ export function liveProvenance(value: unknown): LiveProvenance {
     throw new Error("Invalid live source scope");
   return Object.freeze({
     ...(sourceChannels ? { sourceChannels: freezeArray(sourceChannels) } : {}),
-    ...(input.mention === true ? { mention: true as const } : {}),
     phase: input.phase,
     ...(typeof input.channelId === "string"
       ? { channelId: input.channelId }
@@ -439,9 +427,6 @@ export type LiveSubscription = {
     signal: AbortSignal,
   ): Promise<boolean | null | { retryAfterMs: number }>;
   watchPresence?(authors: readonly string[]): void;
-  /** Kinds for the live mentions-of-me subscription, once discovery that
-   * failed when the stream opened learns them; empty removes it. */
-  watchMentions?(kinds: readonly number[]): void;
   /** One NIP-AR sync REQ on this socket. Sent once authenticated; a lost
    * socket ends it with `disconnected:`. The caller owns restart. */
   syncArtifacts?(
@@ -492,11 +477,6 @@ const CONTROL_FILTER_AGENTS = 64;
  * each time, up to `CONTROL_RETRY_MAX_MS`. */
 const CONTROL_RETRY_MS = 30_000;
 const CONTROL_RETRY_MAX_MS = 15 * 60_000;
-/** NIP-LM: after an error CLOSED of the live mentions subscription, retry it
- * with jittered, capped exponential backoff, so clients a relay link loss
- * closed together don't ask again together. */
-export const MENTIONS_RETRY_MS = 1000;
-export const MENTIONS_RETRY_MAX_MS = 60_000;
 /** IDs, not names/previews, define interest identity. Never silently truncate. */
 export function liveChannels(input: unknown): string[] {
   if (
@@ -613,10 +593,7 @@ export function subscribeRelayTraffic(
    * (NIP-SL: a message for 10:00, read through 10:03 and released at 10:04,
    * shows read). Classifying it needs shared storage order or per-id read state. */
   released?: number,
-  /** Kinds for a live mentions-of-me subscription (`liveMentionKinds`). */
-  initialMentionKinds?: readonly number[],
 ): LiveSubscription {
-  let mentionKinds = initialMentionKinds;
   if (
     released !== undefined &&
     (!Number.isSafeInteger(released) || released < LIVE_RESUME_LAG)
@@ -712,34 +689,6 @@ export function subscribeRelayTraffic(
   let controlRetryMs = CONTROL_RETRY_MS;
   const listening = () => controlAgents.filter((key) => !controlHeld.has(key));
   const controlling = () => listening().length > 0;
-  let mentionsRetry: ReturnType<typeof setTimeout> | undefined;
-  let mentionsRetryMs = MENTIONS_RETRY_MS;
-  /** NIP-LM: live mentions that failed (an `error:` CLOSED, or setup that
-   * never got EOSE) are asked again on a jittered, capped backoff of their
-   * own, while the periodic mentions read covers the gap. */
-  const retryMentions = (route: Route, reason: string) => {
-    log.info(`${peer} live mentions unavailable: ${reason}`);
-    clearTimeout(route.deadline);
-    closeWire(route);
-    route.status = "error";
-    route.error = reason;
-    if (!mentionsRetry) {
-      const wait = mentionsRetryMs * (0.5 + random() / 2);
-      mentionsRetryMs = Math.min(mentionsRetryMs * 2, MENTIONS_RETRY_MAX_MS);
-      mentionsRetry = setTimeout(() => {
-        mentionsRetry = undefined;
-        const current = routes.get("mentions");
-        if (current?.status === "error") replace(current);
-        syncInterests();
-      }, wait);
-    }
-    notify();
-  };
-  const resetMentions = () => {
-    clearTimeout(mentionsRetry);
-    mentionsRetry = undefined;
-    mentionsRetryMs = MENTIONS_RETRY_MS;
-  };
   const resetControl = () => {
     clearTimeout(controlRetry);
     controlRetry = undefined;
@@ -1151,8 +1100,7 @@ export function subscribeRelayTraffic(
         (joined.length ? setupConcurrency + replaySlots : 0) -
         (observer !== null ? 1 : 0) -
         (controlling() ? 1 : 0) -
-        (presenceAuthors.length ? 1 : 0) -
-        (mentionKinds?.length ? 1 : 0),
+        (presenceAuthors.length ? 1 : 0),
     );
     const joinedSlots = Math.max(
       0,
@@ -1162,8 +1110,7 @@ export function subscribeRelayTraffic(
         (setupConcurrency + replaySlots) -
         (observer !== null ? 1 : 0) -
         (controlling() ? 1 : 0) -
-        (presenceAuthors.length ? 1 : 0) -
-        (mentionKinds?.length ? 1 : 0),
+        (presenceAuthors.length ? 1 : 0),
     );
     const admitted = new Set([
       ...joined.slice(0, joinedSlots * channelBatchSize),
@@ -1176,7 +1123,6 @@ export function subscribeRelayTraffic(
       ...(observer !== null ? ["observer"] : []),
       ...(controlling() ? ["control"] : []),
       ...(presenceAuthors.length ? ["presence"] : []),
-      ...(mentionKinds?.length ? ["mentions"] : []),
     ]);
     // Scope is immutable for a wire. Retirement rebuilds only the affected batch;
     // navigation is scheduling, never a reason to rebalance healthy subscriptions.
@@ -1243,7 +1189,6 @@ export function subscribeRelayTraffic(
       if (
         carrying &&
         id !== "presence" &&
-        id !== "mentions" &&
         id !== "observer" &&
         id !== "control" &&
         cursorKeys(route).every((key) => carrying?.has(key))
@@ -1254,9 +1199,7 @@ export function subscribeRelayTraffic(
     };
     for (const id of globals) {
       const route = add(id);
-      // Live mentions replay nothing: the session's periodic mentions read is
-      // their history and safety net (NIP-LM).
-      if (id === "presence" || id === "mentions") route.liveOnly = true;
+      if (id === "presence") route.liveOnly = true;
     }
     const batch: string[] = [];
     for (const id of remaining) {
@@ -1420,7 +1363,6 @@ export function subscribeRelayTraffic(
     else if (
       route.id !== "observer" &&
       route.id !== "presence" &&
-      route.id !== "mentions" &&
       route.id !== "control"
     ) {
       // A live-only route sends no replay, so it closes no gap; nor does a
@@ -1600,13 +1542,7 @@ export function subscribeRelayTraffic(
       }
       wires.set(wire, route);
       route.deadline = setTimeout(() => {
-        if (wires.get(wire) !== route) return;
-        if (route.id === "mentions")
-          retryMentions(
-            route,
-            "error: live mentions setup timed out; retry available",
-          );
-        else
+        if (wires.get(wire) === route)
           fail(
             route,
             "Live subscription setup timed out; retry available",
@@ -1624,43 +1560,31 @@ export function subscribeRelayTraffic(
           ).map((ids) => ({ kinds: CHANNEL_KINDS, "#h": ids }))
         : route.id === "presence"
           ? [{ kinds: [20001], authors: presenceAuthors }]
-          : route.id === "mentions"
-            ? [
-                {
-                  kinds: [...(mentionKinds ?? [])],
-                  "#p": [viewer],
-                  "#t": LIVE_MENTIONS_MARKER,
-                },
-              ]
-            : route.id === "profiles"
-              ? [{ kinds: [0, 10100, 30177] }]
-              : route.id === "observer"
-                ? [{ kinds: [OBSERVER_KIND], "#p": [viewer] }]
-                : route.id === "control"
-                  ? Array.from(
-                      {
-                        length: Math.ceil(
-                          controlSent.length / CONTROL_FILTER_AGENTS,
-                        ),
-                      },
-                      (_, index) => ({
-                        kinds: [OBSERVER_KIND],
-                        "#p": controlSent.slice(
-                          index * CONTROL_FILTER_AGENTS,
-                          (index + 1) * CONTROL_FILTER_AGENTS,
-                        ),
-                      }),
-                    )
-                  : [
-                      { kinds: [44100, 44101], "#p": [viewer] },
-                      // NIP-CL: the relay sends a system channel's notices only
-                      // to a filter that asks for them with #t.
-                      {
-                        kinds: [44100, 44101],
-                        "#p": [viewer],
-                        "#t": ["system"],
-                      },
-                    ];
+          : route.id === "profiles"
+            ? [{ kinds: [0, 10100, 30177] }]
+            : route.id === "observer"
+              ? [{ kinds: [OBSERVER_KIND], "#p": [viewer] }]
+              : route.id === "control"
+                ? Array.from(
+                    {
+                      length: Math.ceil(
+                        controlSent.length / CONTROL_FILTER_AGENTS,
+                      ),
+                    },
+                    (_, index) => ({
+                      kinds: [OBSERVER_KIND],
+                      "#p": controlSent.slice(
+                        index * CONTROL_FILTER_AGENTS,
+                        (index + 1) * CONTROL_FILTER_AGENTS,
+                      ),
+                    }),
+                  )
+                : [
+                    { kinds: [44100, 44101], "#p": [viewer] },
+                    // NIP-CL: the relay sends a system channel's notices only
+                    // to a filter that asks for them with #t.
+                    { kinds: [44100, 44101], "#p": [viewer], "#t": ["system"] },
+                  ];
       send([
         "REQ",
         wire,
@@ -1854,7 +1778,6 @@ export function subscribeRelayTraffic(
     clearSocket();
     routes.clear();
     resetControl();
-    resetMentions();
     renewing = renewal;
     connection = "connecting";
     connectionError = undefined;
@@ -2454,20 +2377,6 @@ export function subscribeRelayTraffic(
           // Not fenced by `since`: the sender's clock is another device's.
           // The custodian checks freshness and replay when it decodes.
           if (incoming.kind === OBSERVER_KIND) callbacks.control?.(incoming);
-        } else if (route.id === "mentions") {
-          // Delivered as its channel's live traffic, so it alerts on the same
-          // path as the channel's own copy, which the session dedupes by id.
-          const homes = incoming.tags.filter(([name]) => name === "h");
-          const home = homes.length === 1 ? homes[0]?.[1] : undefined;
-          if (home && /^[a-zA-Z0-9_-]{1,128}$/.test(home))
-            deliverEvent(
-              incoming,
-              Object.freeze({
-                phase: "live",
-                channelId: home,
-                mention: true,
-              }),
-            );
         } else if (incoming.kind !== OBSERVER_KIND) {
           deliverEvent(
             incoming,
@@ -2584,7 +2493,6 @@ export function subscribeRelayTraffic(
         route.status = "live";
         delete route.error;
         delete route.refusals;
-        if (route.id === "mentions") mentionsRetryMs = MENTIONS_RETRY_MS;
         // A channel whose replay the session cannot apply alone still owes
         // the session a read. (A carried route holds no granted channel: a
         // grant ends that channel's cursor, and a route is carried only when
@@ -2626,13 +2534,6 @@ export function subscribeRelayTraffic(
           typeof data[2] === "string"
             ? data[2].slice(0, 512)
             : "Relay closed live subscription";
-        // NIP-LM: the relay closes live mentions with `error:` when it can't
-        // deliver them; the socket stays up. Ask again on a jittered, capped
-        // backoff of its own, while the periodic mentions read covers the gap.
-        if (route.id === "mentions" && reason.startsWith("error:")) {
-          retryMentions(route, reason);
-          return;
-        }
         if (route.id === "control" && reason.startsWith("restricted:")) {
           log.info(`${peer} agent control unavailable: ${reason}`);
           const added = controlSent.filter((key) => !controlAdmitted.has(key));
@@ -2824,23 +2725,6 @@ export function subscribeRelayTraffic(
         syncInterests();
       };
     },
-    watchMentions(kinds) {
-      const next = kinds.filter(
-        (kind) => Number.isSafeInteger(kind) && kind >= 0,
-      );
-      if (
-        closed ||
-        sameStrings(next.map(String), (mentionKinds ?? []).map(String))
-      )
-        return;
-      mentionKinds = next.length ? Object.freeze(next) : undefined;
-      const route = routes.get("mentions");
-      if (route) {
-        if (next.length) replace(route);
-        else remove(route);
-      }
-      syncInterests();
-    },
     watchPresence(authors) {
       const next = livePresenceAuthors(authors);
       if (closed || sameStrings(next, presenceAuthors)) return;
@@ -2994,9 +2878,6 @@ export function subscribeRelayTraffic(
         replayStopped = false;
         for (const route of routes.values()) {
           if (route.status !== "error") continue;
-          // Live mentions waiting on their own jittered retry (NIP-LM) keep
-          // it; one with no retry pending is retried here like any route.
-          if (route.id === "mentions" && mentionsRetry) continue;
           route.status = "pending";
           route.count = 0;
           route.counts = new Map();
@@ -3045,7 +2926,6 @@ export function subscribeRelayTraffic(
       closed = true;
       clearTimeout(retryTimer);
       resetControl();
-      resetMentions();
       const ending = [...syncs];
       syncs.clear();
       profileSyncs.clear();

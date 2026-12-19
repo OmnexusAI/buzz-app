@@ -121,11 +121,7 @@ export async function setup(
       relayAuthor: relay.pubkey,
       ...(quietAgents ? { scope: origin } : {}),
       ...(groupMentions
-        ? {
-            groups: true as const,
-            mentionableGroups: true as const,
-            mentionReaderGroups: true as const,
-          }
+        ? { groups: true as const, mentionableGroups: true as const }
         : {}),
       query,
       ...(remote
@@ -316,15 +312,7 @@ export async function setup(
     events: ReturnType<typeof message>[],
     phase?: "replay" | "live",
     channelId = "room",
-    /** Delivered by the live mentions-of-me subscription. */
-    mention = false,
-  ) =>
-    callbacks.receive(
-      events,
-      phase
-        ? { phase, channelId, ...(mention ? { mention: true as const } : {}) }
-        : undefined,
-    );
+  ) => callbacks.receive(events, phase ? { phase, channelId } : undefined);
   if (!remote?.channelsMounted && !remote?.deferRoster) discover();
   const make = (text: string, age = 0, author = peer) =>
     message(author, "room", text, Math.floor(Date.now() / 1000) - age, [

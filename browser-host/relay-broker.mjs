@@ -153,8 +153,8 @@ import {
 import {
   liveChannels,
   liveJoined,
-  liveMentionKinds,
   liveReplayLag,
+  readerGroupMentions,
   subscribeRelayTraffic,
   livePresenceAuthors,
 } from "../src/features/relay/live.ts";
@@ -445,7 +445,6 @@ async function relayAuthority(fetch, relay, signal) {
   if (typeof author !== "string" || !/^[0-9a-f]{64}$/.test(author))
     throw new Error("Relay did not advertise its identity");
   const liveLag = liveReplayLag(nip11);
-  const mentionKinds = liveMentionKinds(nip11);
   const scheduledSends = scheduledSendLimits(nip11);
   return {
     relayAuthor: author,
@@ -477,7 +476,7 @@ async function relayAuthority(fetch, relay, signal) {
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-mentionable-groups"),
     // The mentions-of-me read also returns mentions of the reader's groups.
-    mentionReaderGroups: !!liveMentionKinds(nip11),
+    mentionReaderGroups: readerGroupMentions(nip11),
     // NIP-AR sync: REQ with `"artifact": "current"` keeps a set current.
     artifactSync: nip11.artifacts?.sync?.version === 1,
     artifactSummaries: nip11.artifacts?.summary?.version === 1,
@@ -506,7 +505,6 @@ async function relayAuthority(fetch, relay, signal) {
     ...(nip11.self === author ? { archiveAuthority: author } : {}),
     // A scheduled-send release window widens the live replay overlap.
     ...(liveLag !== undefined ? { liveLag } : {}),
-    ...(mentionKinds ? { mentionKinds } : {}),
     // NIP-SL send later capability, only when NIP-11 advertises a complete v1 descriptor.
     ...(scheduledSends ? { scheduledSends } : {}),
   };
@@ -2747,13 +2745,7 @@ export function relayBrokerPlugin({
               closedOwnSyncs: new Set(),
             };
             // Discovery that fails here leaves the default overlap.
-            let discovered = true;
-            const { liveLag, mentionKinds } = await getAuthority(relay).catch(
-              () => {
-                discovered = false;
-                return {};
-              },
-            );
+            const { liveLag } = await getAuthority(relay).catch(() => ({}));
             const traffic = subscribeRelayTraffic(
               relay.replace(/^http/, "ws"),
               async (event) => finalizeEvent(event, key),
@@ -2825,41 +2817,12 @@ export function relayBrokerPlugin({
               undefined,
               liveRandom,
               liveLag,
-              mentionKinds,
             );
             principal.streams++;
             traffic.observe(observer);
             traffic.watchPresence(presenceAuthors);
             traffic.prioritize(priority);
             traffic.update(channels, joined);
-            // Discovery that failed here is asked again on a jittered, capped
-            // backoff, so a transient NIP-11 timeout doesn't leave the stream
-            // without its live mentions subscription until it reconnects.
-            let discoveryRetry;
-            if (!discovered) {
-              let delay = 1000;
-              const retryDiscovery = () => {
-                discoveryRetry = setTimeout(
-                  () => {
-                    discoveryRetry = undefined;
-                    getAuthority(relay).then(
-                      (authority) => {
-                        if (closed || stream.traffic !== traffic) return;
-                        if (authority.mentionKinds)
-                          traffic.watchMentions(authority.mentionKinds);
-                      },
-                      () => {
-                        if (closed || stream.traffic !== traffic) return;
-                        delay = Math.min(delay * 2, 60_000);
-                        retryDiscovery();
-                      },
-                    );
-                  },
-                  delay * (0.5 + (liveRandom ?? Math.random)() / 2),
-                );
-              };
-              retryDiscovery();
-            }
             const keepAlive = setInterval(
               () => res.write(": keepalive\n\n"),
               15000,
@@ -2874,7 +2837,6 @@ export function relayBrokerPlugin({
               pendingEstablished.clear();
               knownRoutes.clear();
               res.off("drain", flushState);
-              clearTimeout(discoveryRetry);
               traffic.dispose();
               clearInterval(keepAlive);
               streams.delete(streamId);

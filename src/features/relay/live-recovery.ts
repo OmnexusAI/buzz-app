@@ -47,12 +47,7 @@ export function isTransientLiveError(reason: string | undefined): boolean {
 export function liveRecoveryStatus(view: LiveRecoveryView): RecoveryStatus {
   // A terminal connection error closed the socket: its routes stay pending
   // but nothing is in flight. Finite roster and head reads still count.
-  // The live mentions subscription retries on its own jittered backoff
-  // (NIP-LM), so a fleet that lost it together doesn't ask again together.
-  const routes =
-    view.status === "error"
-      ? []
-      : view.routes.filter((route) => route.id !== "mentions");
+  const routes = view.status === "error" ? [] : view.routes;
   // "retrying" counts as failed so wake, network and focus signals skip the
   // live layer's own backoff wait too.
   if (

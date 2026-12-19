@@ -57,14 +57,11 @@ async function harness(
     relayUrl: fixtureRelayUrl,
     communityAliases: fixtureAliases,
     identity: () => key,
-    authority: async () => {
-      await options.authorityGate?.();
-      return {
-        relayAuthor: getPublicKey(key),
-        artifactSupport: true,
-        ...options.authority,
-      };
-    },
+    authority: async () => ({
+      relayAuthor: getPublicKey(key),
+      artifactSupport: true,
+      ...options.authority,
+    }),
     upstreamFetch: async (url, init) => {
       upstream.push(String(url));
       const filters = JSON.parse(init?.body ?? "[]");
@@ -2597,64 +2594,6 @@ test("a stream with too many unresolved sync closes ends instead of forgetting o
       ).toBe(404);
     expect(h.requests).toHaveLength(3);
     stream.abort();
-  } finally {
-    await h.close();
-  }
-});
-
-test("a stream whose NIP-11 discovery failed once adds its live mentions subscription when discovery recovers, without reconnecting", async () => {
-  let calls = 0;
-  const h = await harness(0, undefined, {
-    authority: { mentionKinds: [9, 40002] },
-    authorityGate: async () => {
-      calls++;
-      if (calls === 1) throw new Error("NIP-11 timed out");
-    },
-  });
-  try {
-    const { response } = await h.post([]);
-    expect(response.status).toBe(200);
-    const mentions = () =>
-      h.requests.filter((request) =>
-        request.filters.some((filter) =>
-          filter["#t"]?.includes("buzz:mentions"),
-        ),
-      );
-    await until(() => h.requests.length > 0);
-    expect(mentions()).toHaveLength(0);
-    await until(() => mentions().length === 1);
-    expect(h.sockets).toHaveLength(1);
-    expect(mentions()[0].filters[0]).toMatchObject({
-      kinds: [9, 40002],
-      "#t": ["buzz:mentions", "buzz:mentions-groups"],
-    });
-  } finally {
-    await h.close();
-  }
-});
-
-test("a closed stream stops asking again for NIP-11 discovery", async () => {
-  let calls = 0;
-  let release;
-  const h = await harness(0, undefined, {
-    authorityGate: async () => {
-      calls++;
-      if (calls === 1) throw new Error("NIP-11 timed out");
-      // The retry is still waiting when the stream closes, then fails.
-      await new Promise((resolve) => {
-        release = resolve;
-      });
-      throw new Error("NIP-11 timed out");
-    },
-  });
-  try {
-    const stream = await h.post([]);
-    await until(() => calls === 2);
-    stream.abort();
-    await delay(50);
-    release();
-    await delay(2500);
-    expect(calls).toBe(2);
   } finally {
     await h.close();
   }

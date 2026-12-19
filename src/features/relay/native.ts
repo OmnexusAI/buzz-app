@@ -105,7 +105,7 @@ import {
   type Signer,
 } from "./transport";
 import { nativeSidebar } from "./native-sidebar";
-import { liveMentionKinds, liveReplayLag } from "./live";
+import { liveReplayLag, readerGroupMentions } from "./live";
 import { scheduledSendLimits as readScheduledSendLimits } from "./scheduled-sends-protocol";
 import { readApiFailure, type CommunityRefusal } from "./http-admission";
 
@@ -549,7 +549,7 @@ export async function connectNativeTransport(
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-mentionable-groups");
   // The mentions-of-me read also returns mentions of the reader's groups.
-  const mentionReaderGroups = !!liveMentionKinds(info);
+  const mentionReaderGroups = readerGroupMentions(info);
   const artifactSupport =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("nip-ar");
@@ -574,7 +574,6 @@ export async function connectNativeTransport(
     author,
     nativeSocket,
     liveReplayLag(info),
-    liveMentionKinds(info),
   );
   signal?.throwIfAborted();
   const writer = transport.writer;

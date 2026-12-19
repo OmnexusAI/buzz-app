@@ -648,12 +648,8 @@ A reader:
   window. The relay resolves which groups the reader is in when it reads, so
   the reader keeps no group roster and makes no `#g` read of its own, and
   everything that read returns is an addressed mention of the reader, except
-  on the reader's own message. Where the relay also serves NIP-LM live
-  mentions, the reader keeps one live subscription with the same pair, which
-  alerts a group mention like a `p` mention whatever the reader's channel list
-  holds yet, and reads that history again on a fixed period as NIP-LM's safety
-  net. A group's earlier mentions stay after its mentions are turned off,
-  which gates only new sends;
+  on the reader's own message. A group's earlier mentions stay after its
+  mentions are turned off, which gates only new sends;
 - inside an ordinary channel read, treats a `g` tag as a mention of the
   reader only when the group is one the channel list already shows them in;
   and
