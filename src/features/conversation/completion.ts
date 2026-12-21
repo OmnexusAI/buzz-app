@@ -8,7 +8,9 @@ import type {
   ComposerObservation,
   CompletionContext,
   CompletionEdit,
+  CompletionPending,
   CompletionQuery,
+  CompletionResolution,
   CompletionResult,
   CompletionSuggestion,
 } from "./contracts";
@@ -32,15 +34,57 @@ export type HostCompletionEdit =
       mention?: never;
       mentions?: never;
       pending?: never;
+    }>
+  /** Host-only, as `CompletionEdit`'s pending is, with a bundled resolver. */
+  | Readonly<{
+      pending: HostCompletionPending;
+      token?: never;
+      text?: never;
+      mention?: never;
+      mentions?: never;
     }>;
+/** A pending name's resolution, which a bundled provider may also settle as a
+ * mentionable group's chip, as its rows may insert one (`groupMention`). */
+export type HostCompletionResolution =
+  | CompletionResolution
+  | Readonly<{ continued: readonly HostCompletionPending[] }>
+  | Readonly<{ group: GroupChip }>;
+export type HostCompletionPending = Readonly<{
+  name: string;
+  resolve(signal: AbortSignal): Promise<HostCompletionResolution>;
+}>;
 export type HostCompletionSuggestion = Omit<CompletionSuggestion, "edit"> &
   Readonly<{
     edit: HostCompletionEdit;
     /** The heading the host shows above a run of rows; bundled providers only. */
     group?: string;
   }>;
-export type HostCompletionResult = Omit<CompletionResult, "items"> &
-  Readonly<{ items: readonly HostCompletionSuggestion[] }>;
+export type HostCompletionResult = Omit<
+  CompletionResult,
+  "items" | "spacePending"
+> &
+  Readonly<{
+    items: readonly HostCompletionSuggestion[];
+    spacePending?: HostCompletionPending | undefined;
+  }>;
+
+/** A plugin's resolver, held to the contract: a group outcome, at any link of
+ * its longer names, returns the name to prose. */
+function contractResolve(
+  resolve: HostCompletionPending["resolve"],
+): CompletionPending["resolve"] {
+  return async (signal) => {
+    const outcome = await resolve(signal);
+    if (!outcome || "group" in outcome) return null;
+    if (!("continued" in outcome)) return outcome;
+    return {
+      continued: outcome.continued.map((next) => ({
+        name: next.name,
+        resolve: contractResolve(next.resolve),
+      })),
+    };
+  };
+}
 
 export type CompletionMatch = Readonly<{
   provider: Contribution<ComposerCompletion>;
@@ -272,7 +316,10 @@ export function completionResult(
       ? {
           spacePending: Object.freeze({
             name: result.spacePending.name,
-            resolve: result.spacePending.resolve,
+            resolve:
+              provider && isBundledContribution(provider)
+                ? result.spacePending.resolve
+                : contractResolve(result.spacePending.resolve),
           }),
         }
       : {}),

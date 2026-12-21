@@ -13,6 +13,7 @@ import { spaceGroup, useGroupMentions } from "./use-group-mentions";
 import { MENTION_ROWS, useMentionChoices } from "./use-mention-choices";
 import type {
   CompletionEdit,
+  CompletionPending,
   ComposerCompletionProps,
 } from "../../features/conversation/contracts";
 import type { ComposerSession } from "../../features/messages/composer-session";
@@ -34,7 +35,10 @@ import {
   withTeams,
 } from "./mention-ranking";
 import { resolveSpaceMention } from "./resolve-space-mention";
-import { SelectedMentionContext } from "../../features/messages/selected-mention-context";
+import {
+  GroupMentionsContext,
+  SelectedMentionContext,
+} from "../../features/messages/selected-mention-context";
 import { DraftMentionRoster } from "../../features/messages/draft-mention-roster";
 import { mentionTerminator } from "../../features/messages/mention-draft";
 import { AgentsContext } from "../../features/agents/react";
@@ -105,6 +109,7 @@ export function MentionCompletion({
     model,
   );
   const groups = useGroupMentions(session, query.query);
+  const groupsAllowed = useContext(GroupMentionsContext);
   const selected = useContext(SelectedMentionContext);
   const roster = useContext(DraftMentionRoster);
   const community = useContext(AgentsContext);
@@ -436,7 +441,9 @@ export function MentionCompletion({
         ? {
             spacePending: {
               name: query.query,
-              resolve: (signal: AbortSignal) =>
+              // A group outcome is a host resolution only bundled providers
+              // may return (HostCompletionResolution).
+              resolve: ((signal: AbortSignal) =>
                 resolveSpaceMention(
                   session,
                   {
@@ -447,10 +454,16 @@ export function MentionCompletion({
                     elsewhere: community?.joinable(),
                     teamNames: teams.readNames,
                     fixed,
+                    ...(groupsAllowed && session.groupMentions
+                      ? {
+                          groups: () =>
+                            session.groupMentions?.snapshot().groups ?? [],
+                        }
+                      : {}),
                   },
                   query.query,
                   signal,
-                ),
+                )) as unknown as CompletionPending["resolve"],
             },
           }
         : {}),
@@ -536,6 +549,7 @@ export function MentionCompletion({
     selected,
     community,
     fixed,
+    groupsAllowed,
   ]);
   return null;
 }

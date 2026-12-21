@@ -1668,7 +1668,7 @@ export function EditableInput({
      * and a later undo still restores the typed text through it. */
     const settlePendingMention = (
       id: string,
-      recipient: MentionRecipient | null,
+      recipient: MentionRecipient | GroupChip | null,
     ): boolean | Promise<boolean> => {
       if (released || !pendingToken(id)) return false;
       // A document change under a composition can drop or commit it early,
@@ -1686,23 +1686,43 @@ export function EditableInput({
       new Promise<boolean>((resolve) => {
         heldSettles.current.push({ apply, resolve });
       });
-    const applySettle = (id: string, recipient: MentionRecipient | null) => {
+    const applySettle = (
+      id: string,
+      settled: MentionRecipient | GroupChip | null,
+    ) => {
       const token = pendingToken(id);
       if (!token) return false;
+      let recipient: MentionRecipient | GroupChip | null =
+        settled && "handle" in settled ? (groupChip(settled) ?? null) : settled;
       // Capacity can change between identity resolution and an IME replay.
-      if (projection().draft.recipients.length >= 32) recipient = null;
-      const convert = (person: MentionRecipient | null) =>
+      if (
+        recipient &&
+        !("handle" in recipient) &&
+        projection().draft.recipients.length >= 32
+      )
+        recipient = null;
+      const convert = (chosen: MentionRecipient | GroupChip | null) =>
         editor.state.tr
           .replaceWith(
             token.from,
             token.to,
-            person
-              ? composerSchema.nodes.token.create(
-                  { source: `@${person.name}`, recipient: person },
-                  null,
-                  token.node.marks,
-                )
-              : literalMention(token.node),
+            !chosen
+              ? literalMention(token.node)
+              : "handle" in chosen
+                ? composerSchema.nodes.token.create(
+                    {
+                      source: `@${chosen.handle}`,
+                      group: chosen,
+                      editAsText: false,
+                    },
+                    null,
+                    token.node.marks,
+                  )
+                : composerSchema.nodes.token.create(
+                    { source: `@${chosen.name}`, recipient: chosen },
+                    null,
+                    token.node.marks,
+                  ),
           )
           .setMeta("composer-normalized", true)
           .setMeta("addToHistory", false);

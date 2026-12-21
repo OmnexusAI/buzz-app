@@ -29,10 +29,12 @@ export function useGroupMentions(
   return useMemo(() => {
     if (!allowed) return none;
     const prefix = query.trim().toLowerCase();
-    if (prefix.includes(" ")) return none;
+    // A handle is one word; a name may run on past a space, as a person's
+    // does (`@Design T` still offers Design Team).
+    const word = !prefix.includes(" ");
     return groups.filter(
       (group) =>
-        group.handle.toLowerCase().startsWith(prefix) ||
+        (word && group.handle.toLowerCase().startsWith(prefix)) ||
         group.name.toLowerCase().startsWith(prefix),
     );
   }, [allowed, groups, query]);

@@ -66,6 +66,7 @@ import {
 import { rememberMention } from "./mention-history";
 import {
   composerChips,
+  groupChip,
   readComposerSnapshot,
   composerMarkdownContext,
   markdownRanges,
@@ -206,6 +207,7 @@ import {
   hasHumanMentionSelection,
   hostComposerProvenance,
   stageableGif,
+  type GroupChip,
   type MentionDraft,
   type MentionRecipient,
 } from "./mention-draft";
@@ -222,9 +224,7 @@ import { ComposerModels, type DraftPicks } from "./ComposerModels";
 import type { MentionPicks } from "../relay/messages";
 import type {
   ConversationExtensions,
-  CompletionPending,
   CompletionQuery,
-  CompletionResolution,
   ComposerObservation,
   ComposerResource,
 } from "../conversation/contracts";
@@ -237,6 +237,8 @@ import {
 import {
   MENTION_RESOLVE_TIMEOUT_MS,
   type HostCompletionEdit,
+  type HostCompletionPending,
+  type HostCompletionResolution,
 } from "../conversation/completion";
 import { useCompletionEditor } from "../conversation/useCompletionEditor";
 import { ComposerAnnotators } from "../conversation/ComposerAnnotators";
@@ -2934,7 +2936,7 @@ function Composer({
     new Map<
       string,
       {
-        resolve: CompletionPending["resolve"];
+        resolve: HostCompletionPending["resolve"];
         explicit?: true;
         controller?: AbortController | undefined;
         /** Settles with the typed name and why when the chip returned to prose. */
@@ -2944,11 +2946,33 @@ function Composer({
   );
   function settlePendingMention(
     id: string,
-    recipient: MentionRecipient | null,
+    outcome: MentionRecipient | Readonly<{ group: GroupChip }> | null,
     signal: AbortSignal,
   ) {
     const entry = pendingMentions.current.get(id);
     if (!entry || signal.aborted) return;
+    if (outcome && "group" in outcome) {
+      // A bundled resolver's group, as its row would have inserted it, and
+      // only where that row could: not while editing or replacing a message,
+      // nor in a submission composer, whatever changed since the hold.
+      const blocked =
+        !!editing.target || !!replacingRef.current || !!submission;
+      const group = blocked ? undefined : groupChip(outcome.group);
+      const name =
+        valueRef.current.pending?.find((chip) => chip.id === id)?.name ?? "";
+      return Promise.resolve(
+        input.current?.settlePendingMention(id, group ?? null) ?? false,
+      ).then((applied) =>
+        settled(
+          id,
+          group ?? null,
+          applied,
+          name,
+          group ? undefined : blocked ? "unavailable" : "unresolved",
+        ),
+      );
+    }
+    const recipient = outcome;
     // Exactly what Tab would have inserted: well formed (the resolution is a
     // provider's answer), admitted now, within the cap.
     const reason: PendingRefusal["reason"] | undefined = !wellFormedRecipient(
@@ -2978,7 +3002,7 @@ function Composer({
   }
   function settled(
     id: string,
-    accepted: MentionRecipient | null,
+    accepted: MentionRecipient | GroupChip | null,
     applied: boolean,
     name: string,
     reason: PendingRefusal["reason"] | undefined,
@@ -2996,6 +3020,13 @@ function Composer({
     pendingMentions.current.delete(id);
     if (
       accepted &&
+      "handle" in accepted &&
+      valueRef.current.groups?.some((group) => group.id === accepted.id)
+    )
+      return;
+    if (
+      accepted &&
+      !("handle" in accepted) &&
       valueRef.current.recipients.some((p) => p.pubkey === accepted.pubkey)
     ) {
       rememberMention(session, channelId, accepted.pubkey);
@@ -3030,7 +3061,7 @@ function Composer({
    * the promise settles with the typed name it returned and why. */
   async function resolveChip(
     id: string,
-    resolve: CompletionPending["resolve"],
+    resolve: HostCompletionPending["resolve"],
     signal: AbortSignal,
   ): Promise<PendingRefusal | undefined> {
     const outcome = await resolve(signal).catch(() => null);
@@ -3059,9 +3090,9 @@ function Composer({
    * the chip's abort clears the timer, so a provider that ignores it leaves
    * nothing running after Backspace or unmount. */
   function bounded(
-    resolve: CompletionPending["resolve"],
+    resolve: HostCompletionPending["resolve"],
     signal: AbortSignal,
-  ): Promise<CompletionResolution> {
+  ): Promise<HostCompletionResolution> {
     return new Promise((settle) => {
       const own = new AbortController();
       const timer = setTimeout(() => {
@@ -3087,7 +3118,7 @@ function Composer({
    * separator would join the chip to whatever is typed after it. */
   function typedContinuation(
     id: string,
-    continued: readonly CompletionPending[],
+    continued: readonly HostCompletionPending[],
   ) {
     const chip = valueRef.current.pending?.find((item) => item.id === id);
     if (!chip) return undefined;
@@ -3095,7 +3126,7 @@ function Composer({
     const names = new Map(continued.map((c) => [normalizeName(c.name), c]));
     const longest = Math.max(...[...names.keys()].map((n) => n.length));
     let found:
-      | { remainder: string; resolve: CompletionPending["resolve"] }
+      | { remainder: string; resolve: HostCompletionPending["resolve"] }
       | undefined;
     for (let end = chip.end + 1; end <= text.length; end++) {
       const remainder = text.slice(chip.end, end);

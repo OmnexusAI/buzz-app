@@ -8,7 +8,11 @@ import {
   mentionChannel,
   outsideMentionReferences,
 } from "../../features/messages/mention-admission";
-import type { MentionRecipient } from "../../features/messages/mention-draft";
+import type {
+  GroupChip,
+  MentionRecipient,
+} from "../../features/messages/mention-draft";
+import type { MentionableGroup } from "../../features/relay/group-mentions";
 import type { MentionRoster } from "../../features/messages/draft-mention-roster";
 import type { Agent } from "../../features/agents/service";
 import {
@@ -19,6 +23,8 @@ import {
 import { continuingNames } from "./mention-ranking";
 import { namedCandidates, spaceMention } from "./use-mention-choices";
 import { teamBlocksSpace } from "./use-team-mentions";
+import { spaceGroup } from "./use-group-mentions";
+import { normalizeName } from "../../features/search/person-match";
 import { MENTION_RESOLVE_TIMEOUT_MS } from "../../features/conversation/completion";
 import { searchable } from "../../shared/search-debounce";
 import {
@@ -37,6 +43,9 @@ import {
   withCurrentHandles,
 } from "./useMentionDirectory";
 
+/** What `spaceGroup` accepts as a handle; nothing else can choose a group. */
+const GROUP_HANDLE = /^[a-z0-9-]{1,64}$/;
+
 /** What the chooser knew about its destination when Space was typed. */
 export type SpaceMentionScope = {
   channelId: string;
@@ -50,6 +59,9 @@ export type SpaceMentionScope = {
   elsewhere?: readonly Pick<Agent, "pubkey" | "name" | "relay">[] | undefined;
   /** The page's `FixedDirectMessage`, where a tag adds no one. */
   fixed?: string | undefined;
+  /** The mentionable groups Space may select, read when deciding; absent
+   * where a group chip can't be sent. */
+  groups?: (() => readonly MentionableGroup[]) | undefined;
 };
 
 /**
@@ -63,6 +75,7 @@ export type SpaceMentionScope = {
  */
 export type SpaceMentionResolution =
   | MentionRecipient
+  | { group: GroupChip }
   | { continued: readonly ContinuedSpaceMention[] }
   | null;
 export type ContinuedSpaceMention = {
@@ -113,10 +126,18 @@ async function resolve(
     elsewhere,
     teamNames,
     fixed,
+    groups,
   }: SpaceMentionScope,
   name: string,
   signal: AbortSignal,
 ): Promise<SpaceMentionResolution> {
+  // Space selects a group only over the groups read so far, as the chooser
+  // does. The read starts now but is waited on only once no person was
+  // chosen and no known name blocks the group, so a stalled read never holds
+  // back a person's name.
+  const groupsRead = groups
+    ? (session.groupMentions?.ensure().catch(() => {}) ?? Promise.resolve())
+    : undefined;
   // A roster's owner says when its agents have loaded, as the inventory
   // wait below does for a channel.
   const roster = draft?.pending ? await draft.pending : draft?.recipients;
@@ -191,11 +212,12 @@ async function resolve(
       ),
       session.profiles.snapshot(),
     );
-  const decide = (
+  let groupsLoaded = false;
+  const decide = async (
     people: MentionDirectoryPage["people"],
     complete: boolean,
     query: string,
-  ): SpaceMentionResolution => {
+  ): Promise<SpaceMentionResolution> => {
     if (
       teamBlocksSpace(kit?.snapshot() ?? { entries: [] }, query, teamNames?.())
     )
@@ -251,6 +273,31 @@ async function resolve(
         ? { ...choice.recipient, agent: true }
         : choice.recipient;
     }
+    // A group's exact, unique handle selects once every name that could also
+    // be it is known, as it does in the chooser (spaceGroup). A known name
+    // that is or continues it blocks the group whatever the read finds, so
+    // only then is the group read waited on.
+    const needle = query.trim().toLowerCase();
+    const names = choices.flatMap((c) => [...c.aliases, c.label]);
+    if (
+      complete &&
+      !missingNames &&
+      groupsRead &&
+      groups &&
+      GROUP_HANDLE.test(needle) &&
+      !names.some((known) => normalizeName(known).startsWith(needle))
+    ) {
+      // Names, teams and agents may have changed during the read: decide
+      // again over what is current now, once.
+      if (!groupsLoaded) {
+        await groupsRead;
+        if (signal.aborted) return null;
+        groupsLoaded = true;
+        return decide(people, complete, query);
+      }
+      const group = spaceGroup(groups(), query, names);
+      if (group) return { group: { id: group.id, handle: group.handle } };
+    }
     if (!complete) return null;
     // Over the complete set a longer name is the first thing the rule checks,
     // so these are what kept the name from selecting. Each resolves over the
@@ -260,14 +307,15 @@ async function resolve(
     return {
       continued: longer.map((name) => ({
         name,
-        resolve: async (signal: AbortSignal) =>
-          signal.aborted ? null : decide(people, true, name),
+        resolve: async (signal: AbortSignal) => {
+          return signal.aborted ? null : decide(people, true, name);
+        },
       })),
     };
   };
   // Once every member is named, an exact local name selects without the
   // directory, as it does in the chooser.
-  const direct = decide([], false, name);
+  const direct = await decide([], false, name);
   if (direct) return direct;
   // A failed read keeps them held, and directory people with them: the full
   // choice set stays unknown, as in the chooser.
@@ -278,7 +326,9 @@ async function resolve(
     allowsOutsideMentions(channel, roster, inviteAgents) &&
     !channel?.archived &&
     !channel?.readOnly;
-  if (!outside) return decide([], true, name);
+  if (!outside) {
+    return decide([], true, name);
+  }
   // Like the chooser, text too short to search leaves the directory unread.
   if (!searchable(name)) return null;
   const page = await fetchMentionDirectoryPage(session, name, signal);

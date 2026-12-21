@@ -129,13 +129,13 @@ export type ComposerInputElement = HTMLDivElement & {
     range: { start: number; end: number },
     terminator?: string,
   ): string | false;
-  /** Turn a pending chip into its recipient, or back into its typed text.
-   * Outside undo history and allowed while sending; false once the chip is
-   * gone. Under an IME composition the settle is held until it ends, and the
-   * promise is the replay's outcome. */
+  /** Turn a pending chip into its recipient or a mentionable group's chip,
+   * or back into its typed text. Outside undo history and allowed while
+   * sending; false once the chip is gone. Under an IME composition the settle
+   * is held until it ends, and the promise is the replay's outcome. */
   settlePendingMention(
     id: string,
-    recipient: MentionRecipient | null,
+    recipient: MentionRecipient | GroupChip | null,
   ): boolean | Promise<boolean>;
   /** Extend a pending chip over `remainder`, the text right after it, into one
    * chip named by both: the host matched the words typed after the chip to a

@@ -19329,6 +19329,18 @@ function groupChips(
       });
       fireEvent.keyDown(h.input(), { key: "Enter" });
     },
+    /** Types `text`, publishes its trailing name as undecided, and types
+     * Space: the chip holds until `resolve` answers. */
+    hold(text: string, name: string, resolve: () => Promise<unknown>) {
+      h.fill(text);
+      act(() => {
+        publishes.at(-1)?.({
+          items: [],
+          spacePending: { name, resolve },
+        } as unknown as CompletionResult);
+      });
+      fireEvent.keyDown(h.input(), { key: " " });
+    },
     /** Types `@` and `query` after the draft and picks `person`. */
     async mention(query: string, person: MentionRecipient) {
       h.input().focus();
@@ -19377,6 +19389,48 @@ it("sends a picked group as one chip whose group is checked and signed, without 
     { id: g.id, handle: "design", members: [first.pubkey, second.pubkey] },
   ]);
   expect(signedGroupMentions()).toEqual([]);
+});
+
+it("settles a name held on Space into the group its bundled resolver finds, and sends it", async () => {
+  const g = groupChips(async () => [
+    designGroup([first.pubkey, second.pubkey]),
+  ]);
+  const outcome = deferred<unknown>();
+  g.hold("Look @design", "design", () => outcome.promise);
+  expect(
+    within(g.h.input()).getByRole("img", { name: "Resolving mention design" }),
+  ).toBeVisible();
+  await act(async () =>
+    outcome.resolve({ group: { id: g.id, handle: "design" } }),
+  );
+  expect(
+    within(g.h.input()).getByRole("img", { name: "Group @design" }),
+  ).toHaveTextContent(/^@design$/);
+  g.h.submit();
+  await waitFor(() => expect(g.h.messages.send).toHaveBeenCalledTimes(1));
+  expect(g.signed()).toEqual([
+    { id: g.id, handle: "design", members: [first.pubkey, second.pubkey] },
+  ]);
+});
+
+it("returns a held name to text when a plugin's resolver answers with a group", async () => {
+  const h = mountPendingMention();
+  const outcome = deferred<CompletionResolution>();
+  try {
+    expect(h.hold("design", outcome.promise)).toBe(false);
+    await act(async () =>
+      outcome.resolve({
+        group: { id: "33333333-3333-4333-8333-333333333333", handle: "design" },
+      } as unknown as CompletionResolution),
+    );
+    expect(h.chip("design")).toBeNull();
+    expect(h.input()).toHaveValue("@design ");
+    expect(
+      within(h.input()).queryByRole("img", { name: "Group @design" }),
+    ).toBeNull();
+  } finally {
+    outcome.resolve(null);
+  }
 });
 
 it("sends typed group text that wasn't picked as text, with no group", async () => {
