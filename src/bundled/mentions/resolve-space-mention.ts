@@ -23,7 +23,7 @@ import {
 import { continuingNames } from "./mention-ranking";
 import { namedCandidates, spaceMention } from "./use-mention-choices";
 import { teamBlocksSpace } from "./use-team-mentions";
-import { spaceGroup } from "./use-group-mentions";
+import { groupHandleQuery, spaceGroup } from "./use-group-mentions";
 import { normalizeName } from "../../features/search/person-match";
 import { MENTION_RESOLVE_TIMEOUT_MS } from "../../features/conversation/completion";
 import { searchable } from "../../shared/search-debounce";
@@ -42,9 +42,6 @@ import {
   type MentionDirectoryPage,
   withCurrentHandles,
 } from "./useMentionDirectory";
-
-/** What `spaceGroup` accepts as a handle; nothing else can choose a group. */
-const GROUP_HANDLE = /^[a-z0-9-]{1,64}$/;
 
 /** What the chooser knew about its destination when Space was typed. */
 export type SpaceMentionScope = {
@@ -217,6 +214,9 @@ async function resolve(
     people: MentionDirectoryPage["people"],
     complete: boolean,
     query: string,
+    /** The directory went unread: only a group may be chosen, over the
+     * names known here, as the chooser chooses one then. */
+    groupOnly = false,
   ): Promise<SpaceMentionResolution> => {
     if (
       teamBlocksSpace(kit?.snapshot() ?? { entries: [] }, query, teamNames?.())
@@ -254,7 +254,9 @@ async function resolve(
       missingNames,
       complete,
     });
-    const choice = choices.find((c) => c.recipient.pubkey === pubkey);
+    const choice = groupOnly
+      ? undefined
+      : choices.find((c) => c.recipient.pubkey === pubkey);
     if (choice) {
       // A DM adds only agents and a Solo chat only the viewer's agents, and
       // the chooser row that says "Will not be notified" was never shown: a
@@ -284,21 +286,33 @@ async function resolve(
       !missingNames &&
       groupsRead &&
       groups &&
-      GROUP_HANDLE.test(needle) &&
+      groupHandleQuery(needle) &&
       !names.some((known) => normalizeName(known).startsWith(needle))
     ) {
-      // Names, teams and agents may have changed during the read: decide
+      // The groups and the saved teams that may block one are both read
+      // first. Names, teams and agents may have changed meanwhile: decide
       // again over what is current now, once.
       if (!groupsLoaded) {
-        await groupsRead;
+        kit?.ensure();
+        await Promise.all([
+          groupsRead,
+          kit &&
+            settled(
+              kit.subscribe,
+              kit.snapshot,
+              (catalog) =>
+                catalog.status !== "idle" && catalog.status !== "loading",
+              signal,
+            ).catch(() => {}),
+        ]);
         if (signal.aborted) return null;
         groupsLoaded = true;
-        return decide(people, complete, query);
+        return decide(people, complete, query, groupOnly);
       }
       const group = spaceGroup(groups(), query, names);
       if (group) return { group: { id: group.id, handle: group.handle } };
     }
-    if (!complete) return null;
+    if (!complete || groupOnly) return null;
     // Over the complete set a longer name is the first thing the rule checks,
     // so these are what kept the name from selecting. Each resolves over the
     // same set: every name that equals or continues it also continues `query`.
@@ -330,7 +344,7 @@ async function resolve(
     return decide([], true, name);
   }
   // Like the chooser, text too short to search leaves the directory unread.
-  if (!searchable(name)) return null;
+  if (!searchable(name)) return decide([], true, name, true);
   const page = await fetchMentionDirectoryPage(session, name, signal);
   // A truncated page may hide a namesake, as it does for Space in the chooser.
   if (signal.aborted || page.more) return null;

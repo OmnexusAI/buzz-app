@@ -9,7 +9,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useTeamMentions } from "./use-team-mentions";
-import { spaceGroup, useGroupMentions } from "./use-group-mentions";
+import {
+  groupHandleQuery,
+  spaceGroup,
+  useGroupMentions,
+} from "./use-group-mentions";
 import { MENTION_ROWS, useMentionChoices } from "./use-mention-choices";
 import type {
   CompletionEdit,
@@ -82,6 +86,8 @@ function settle(
   }
   for (const listener of failureListeners.get(session) ?? []) listener();
 }
+const noSubscription = () => () => {};
+
 export function MentionCompletion({
   session,
   scope,
@@ -110,6 +116,22 @@ export function MentionCompletion({
   );
   const groups = useGroupMentions(session, query.query);
   const groupsAllowed = useContext(GroupMentionsContext);
+  // The group read is separate from names: until it lands, an exact handle
+  // may still name a group, so Space holds it rather than typing text.
+  // A relay without group mentions has a directory that never loads.
+  const groupDirectory =
+    groupsAllowed && session.groupMentions?.available
+      ? session.groupMentions
+      : undefined;
+  const groupsLoadingNow = () => {
+    const status = groupDirectory?.snapshot().status;
+    return status === "idle" || status === "loading";
+  };
+  const groupsLoading = useSyncExternalStore(
+    groupDirectory?.subscribe ?? noSubscription,
+    groupsLoadingNow,
+    groupsLoadingNow,
+  );
   const selected = useContext(SelectedMentionContext);
   const roster = useContext(DraftMentionRoster);
   const community = useContext(AgentsContext);
@@ -389,6 +411,22 @@ export function MentionCompletion({
     );
     shown.current = { session, key, ids: next };
     const byId = new Map(available.map((item) => [item.id, item]));
+    // Every input a group's Space decision reads: members and their names,
+    // the people directory, saved teams and the group directory. While any is
+    // still arriving, an exact handle that is or may be a group's is held for
+    // the resolver, which waits for the same inputs, instead of being typed.
+    const groupEvidencePending =
+      model.pending ||
+      !!model.missingNames ||
+      model.directory.loading ||
+      teams.loading ||
+      groupsLoading;
+    const handle = query.query.trim().toLowerCase();
+    const groupCandidate =
+      !!groupDirectory &&
+      groupHandleQuery(handle) &&
+      (groupsLoading ||
+        groups.some((group) => group.handle.toLowerCase() === handle));
     // Space is undecided, not declined, only while evidence is still arriving:
     // members, names or agents loading, or the directory search waiting or
     // running. Then the host may hold the name and let the resolver apply
@@ -402,7 +440,9 @@ export function MentionCompletion({
       admitted &&
       model.spaceId === undefined &&
       !teams.blocksSpace &&
-      (model.pending || model.directory.loading) &&
+      (model.pending ||
+        model.directory.loading ||
+        (groupCandidate && groupEvidencePending)) &&
       pendingMentionQuery(query.query) &&
       !continuedMention(
         // A continuing name starts with the query: only indexed matches can
@@ -420,9 +460,7 @@ export function MentionCompletion({
       admitted &&
       model.spaceId === undefined &&
       !teams.blocksSpace &&
-      !model.pending &&
-      !model.missingNames &&
-      !model.directory.loading &&
+      !groupEvidencePending &&
       !model.directory.error &&
       !model.directory.more
         ? spaceGroup(
@@ -454,10 +492,9 @@ export function MentionCompletion({
                     elsewhere: community?.joinable(),
                     teamNames: teams.readNames,
                     fixed,
-                    ...(groupsAllowed && session.groupMentions
+                    ...(groupDirectory
                       ? {
-                          groups: () =>
-                            session.groupMentions?.snapshot().groups ?? [],
+                          groups: () => groupDirectory.snapshot().groups,
                         }
                       : {}),
                   },
@@ -549,7 +586,8 @@ export function MentionCompletion({
     selected,
     community,
     fixed,
-    groupsAllowed,
+    groupsLoading,
+    groupDirectory,
   ]);
   return null;
 }

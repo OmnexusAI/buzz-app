@@ -42,6 +42,12 @@ export function useGroupMentions(
   }, [allowed, groups, query]);
 }
 
+/** Whether `query` has a handle's shape: only such a query can choose a
+ * group (spaceGroup). */
+export function groupHandleQuery(query: string): boolean {
+  return /^[a-z0-9-]{1,64}$/.test(query.trim().toLowerCase());
+}
+
 /**
  * The group Space or closing punctuation selects (README §5), as it selects a
  * person: only when the typed name is exactly one group's handle, no other
@@ -55,7 +61,7 @@ export function spaceGroup(
   names: readonly string[],
 ): MentionableGroup | undefined {
   const needle = query.trim().toLowerCase();
-  if (!/^[a-z0-9-]{1,64}$/.test(needle)) return;
+  if (!groupHandleQuery(needle)) return;
   const continuing = groups.filter((group) =>
     group.handle.toLowerCase().startsWith(needle),
   );
