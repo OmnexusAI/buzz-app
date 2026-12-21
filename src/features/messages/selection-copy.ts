@@ -191,14 +191,14 @@ function serialize(
       ? `<span data-spoiler="">${spoilerDelimiter}${inner}${spoilerDelimiter}</span>`
       : `||${inner}||`;
   const target = node.getAttribute("data-profile-target");
-  if (target !== null)
-    return whole(node, range) && profileKey(target)
-      ? link(
-          format,
-          target,
-          `@${node.getAttribute("data-mention-name") ?? node.textContent}`,
-        )
-      : inner;
+  if (target !== null) {
+    if (!whole(node, range)) return inner;
+    // The chip draws its `@` as an icon, so copy writes it back.
+    const label = `@${node.getAttribute("data-mention-name") ?? node.textContent}`;
+    if (profileKey(target)) return link(format, target, label);
+    // A group's handle copies as text: pasting it doesn't carry the mention.
+    return target.startsWith("buzz:group:") ? text(label, format) : inner;
+  }
   if (tag === "A")
     return whole(node, range) ? anchor(node, inner, format) : inner;
   switch (tag) {
