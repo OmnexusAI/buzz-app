@@ -1669,23 +1669,26 @@ function Composer({
   );
   // NIP-MA: agents whose addition the channel's membership authority has yet
   // to decide. The message goes out anyway; this is the receipt that says so.
+  // Kept by public key, so two agents who share a name stay apart; the name
+  // is only what the receipt shows.
   const [requestedNames, setRequestedNames] = useState<{
     channelId: string;
-    names: readonly string[];
+    people: readonly { pubkey: string; name: string }[];
   }>();
-  // One receipt per send: every step of it adds to the same names.
+  // One receipt per send: every step of it adds to the same people.
   const noteRequested = (
-    names: readonly string[],
+    people: readonly { pubkey: string; name: string }[],
     confirmed: readonly string[] = [],
   ) =>
     setRequestedNames((current) => {
-      const kept = [
-        ...new Set([
-          ...(current?.channelId === channelId ? current.names : []),
-          ...names,
-        ]),
-      ].filter((name) => !confirmed.includes(name));
-      return kept.length ? { channelId, names: kept } : undefined;
+      const merged = new Map(
+        [...(current?.channelId === channelId ? current.people : []), ...people]
+          .filter((person) => !confirmed.includes(person.pubkey))
+          .map((person) => [person.pubkey, person]),
+      );
+      return merged.size
+        ? { channelId, people: [...merged.values()] }
+        : undefined;
     });
   const bringing = useBringAgents(
     session,
@@ -4186,11 +4189,12 @@ function Composer({
           "Tag a person already in this chat or one of your available agents.",
         );
       const named = (keys: readonly string[]) =>
-        keys.map(
-          (key) =>
+        keys.map((key) => ({
+          pubkey: key,
+          name:
             valueRef.current.recipients.find((person) => person.pubkey === key)
               ?.name ?? key,
-        );
+        }));
       try {
         asked = await session.channelWrites.addAgents(
           channelId,
@@ -5722,7 +5726,7 @@ function Composer({
         (sending || admitting || requestedNames) ? (
           <RequestedReceipt className="px-3 pb-1">
             {requestedNames?.channelId === channelId
-              ? `Addition requested for ${requestedNames.names.join(", ")}.`
+              ? `Addition requested for ${requestedNames.people.map((person) => person.name).join(", ")}.`
               : undefined}
           </RequestedReceipt>
         ) : null}

@@ -15086,8 +15086,10 @@ it("sends the message when a brought agent's addition is requested of the member
   ).toBe(true);
 });
 
-it("notifies a brought agent whose request the authority applied by the time Retry confirms it, and drops it from the receipt", async () => {
+it("notifies a brought agent whose request the authority applied by the time Retry confirms it, and drops only that agent from the receipt", async () => {
   const pollen = { pubkey: "c".repeat(64), name: "Pollen" };
+  // Shares Honey's name, and is still undecided when Retry confirms Honey.
+  const twin = { pubkey: "e".repeat(64), name: "Honey" };
   const join = vi.fn(async () => ({ agent: {} as never, notes: [] }));
   const joinable = (person: { pubkey: string; name: string }) => ({
     key: person.pubkey,
@@ -15102,18 +15104,21 @@ it("notifies a brought agent whose request the authority applied by the time Ret
     subscribe: () => () => {},
     find: () => undefined,
     types: () => types,
-    joinable: () => [joinable(first), joinable(pollen)],
+    joinable: () => [joinable(first), joinable(twin), joinable(pollen)],
     join,
     ensure: vi.fn(async () => {}),
   } as unknown as Agents;
   const h = mount({}, undefined, undefined, agents);
-  // First try: Honey's addition is stored for the authority and Pollen's is
-  // refused. The authority then applies Honey's, so Retry confirms both.
+  // First try: Honey's and the twin's additions are stored for the authority
+  // and Pollen's is refused. The authority then applies Honey's, so Retry
+  // confirms Honey and Pollen, and the twin is still undecided.
   let attempts = 0;
   const add = vi.fn(async (_channel: string, key: string) => {
     if (attempts === 0 && key === pollen.pubkey)
       throw new Error("Invitation denied");
-    return attempts === 0 ? ("requested" as const) : undefined;
+    return attempts === 0 || key === twin.pubkey
+      ? ("requested" as const)
+      : undefined;
   });
   const list = {
     status: "ready",
@@ -15129,6 +15134,7 @@ it("notifies a brought agent whose request the authority applied by the time Ret
     memberAdministration: {},
   });
   pick(h, first);
+  pick(h, twin);
   pick(h, pollen);
   fireEvent.submit(screen.getByRole("form"));
   fireEvent.click(
@@ -15141,17 +15147,21 @@ it("notifies a brought agent whose request the authority applied by the time Ret
   attempts++;
   fireEvent.click(screen.getByRole("button", { name: "Bring them here" }));
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
-  // Both are members now: both are notified, neither is only a reference.
+  // Honey and Pollen are members now and are notified; only the twin is a
+  // reference.
   const [, , recipients] = h.messages.send.mock.calls[0] ?? [];
   expect(recipients).toEqual(
     expect.arrayContaining([first.pubkey, pollen.pubkey]),
   );
-  expect(h.messages.send.mock.calls[0]?.at(-1)).not.toContain(first.pubkey);
-  expect(
-    screen
-      .queryAllByRole("status")
-      .some((node) => node.textContent?.includes("Honey")),
-  ).toBe(false);
+  expect(recipients).not.toContain(twin.pubkey);
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([twin.pubkey]);
+  // The receipt still names the twin, though Honey, who shares its name, was
+  // confirmed; it no longer names Pollen.
+  const receipt = screen
+    .getAllByRole("status")
+    .find((node) => node.textContent?.includes("Honey"));
+  expect(receipt).toBeVisible();
+  expect(receipt?.textContent).not.toContain("Pollen");
 });
 
 it("keeps a brought agent that could not sign in, and Retry adds it without joining again", async () => {

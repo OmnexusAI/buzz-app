@@ -1628,6 +1628,42 @@ it.each([undefined, "slack"])(
   },
 );
 
+it("retries a refused batch for the same people instead of storing a second beside it", async () => {
+  const t = batchSetup();
+  await t.ready();
+  const [a = "", b = ""] = people(2);
+  const batches = () =>
+    t.session.outbox
+      ?.snapshot()
+      .filter((item) => item.recovery?.key.startsWith("member-add:batch:")) ??
+    [];
+  const refuse = () => {
+    throw new PublishRejected("Not sent");
+  };
+  t.onPublish(refuse);
+  await addChannelMembersAtOnce(
+    t.session,
+    t.id,
+    [a, b],
+    new Map(),
+    new AbortController().signal,
+  );
+  const [original] = batches();
+  expect(original).toMatchObject({ delivery: "failed" });
+  // The same people are asked for again, and this time it lands.
+  t.onPublish(() => {});
+  await addChannelMembersAtOnce(
+    t.session,
+    t.id,
+    [a, b],
+    new Map(),
+    new AbortController().signal,
+  );
+  // The original batch was sent again: no second batch was ever stored.
+  expect(t.published.map((event) => event.id)).toEqual([original?.event.id]);
+  expect(batches().filter((item) => !item.acknowledged)).toEqual([]);
+});
+
 it("sends separate signed membership batches for each source", async () => {
   const t = batchSetup();
   await t.ready();

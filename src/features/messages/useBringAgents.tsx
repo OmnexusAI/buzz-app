@@ -52,10 +52,10 @@ export function useBringAgents(
   agents: Agents | undefined,
   channelId: string,
   restoreFocus: () => void,
-  /** Names whose addition the channel's membership authority has yet to decide,
-   * and names a retry has since confirmed, which are no longer asked for. */
+  /** People whose addition the channel's membership authority has yet to
+   * decide, and keys a retry has since confirmed, which are no longer asked for. */
   onRequested: (
-    names: readonly string[],
+    people: readonly { pubkey: string; name: string }[],
     confirmed?: readonly string[],
   ) => void,
 ) {
@@ -142,13 +142,8 @@ export function useBringAgents(
         );
         const named = request.agents
           .filter((agent) => requested.includes(agent.pubkey))
-          .map((agent) => agent.name);
-        const nameOf = (keys: readonly string[]) =>
-          request.agents
-            .filter((agent) => keys.includes(agent.pubkey))
-            .map((agent) => agent.name);
-        if (named.length || confirmed.length)
-          onRequested(named, nameOf(confirmed));
+          .map((agent) => ({ pubkey: agent.pubkey, name: agent.name }));
+        if (named.length || confirmed.length) onRequested(named, confirmed);
         const failed = results.find((result) => result.status === "rejected");
         if (failed) throw failed.reason;
       }

@@ -118,8 +118,8 @@ export function useOutsideMentions({
   /** A send is preparing: the switches it read are fixed until it ends. */
   sending: boolean;
   focusComposer(): void;
-  /** Names whose addition the channel's membership authority has yet to decide. */
-  onRequested(names: readonly string[]): void;
+  /** People whose addition the channel's membership authority has yet to decide. */
+  onRequested(people: readonly { pubkey: string; name: string }[]): void;
 }) {
   const agents = useContext(AgentsContext);
   const fixed = useContext(FixedDirectMessage);
@@ -372,7 +372,13 @@ export function useOutsideMentions({
     );
     // They are not members yet: the message names them without notifying them,
     // and the composer says the request is out.
-    if (requested.length) onRequested(requested.map((person) => person.name));
+    if (requested.length)
+      onRequested(
+        requested.map((person) => ({
+          pubkey: person.pubkey,
+          name: person.name,
+        })),
+      );
     const where = channelText({ ...channel, name: channelName });
     let announced = false;
     const announceAdded = (messageId: string, threadRootId: string) => {
