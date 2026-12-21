@@ -30,12 +30,14 @@ export function useGroupMentions(
     if (!allowed) return none;
     const prefix = query.trim().toLowerCase();
     // A handle is one word; a name may run on past a space, as a person's
-    // does (`@Design T` still offers Design Team).
+    // does (`@Design T` still offers Design Team), and compares as the
+    // mention rules compare names: `@equipe` offers Équipe Design.
     const word = !prefix.includes(" ");
+    const name = normalizeName(query);
     return groups.filter(
       (group) =>
         (word && group.handle.toLowerCase().startsWith(prefix)) ||
-        group.name.toLowerCase().startsWith(prefix),
+        (!!name && normalizeName(group.name).startsWith(name)),
     );
   }, [allowed, groups, query]);
 }

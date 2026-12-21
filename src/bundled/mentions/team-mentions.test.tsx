@@ -1639,11 +1639,22 @@ it("offers a mentionable group as one chip carrying the group, ranked within the
   await waitFor(() =>
     expect(view.result()?.items.some((item) => item.id === id)).toBe(true),
   );
+  // Compared without accents or case, as people's names are.
+  view.view.rerender(
+    <MentionCompletion
+      {...view.props}
+      observation={{ revision: 3, text: "@DÉSIGN", start: 7, end: 7 }}
+      query={{ start: 0, end: 7, query: "DÉSIGN" }}
+    />,
+  );
+  await waitFor(() =>
+    expect(view.result()?.items.some((item) => item.id === id)).toBe(true),
+  );
   // A query that starts neither the handle nor the name offers no group.
   view.view.rerender(
     <MentionCompletion
       {...view.props}
-      observation={{ revision: 3, text: "@zz", start: 3, end: 3 }}
+      observation={{ revision: 4, text: "@zz", start: 3, end: 3 }}
       query={{ start: 0, end: 3, query: "zz" }}
     />,
   );
