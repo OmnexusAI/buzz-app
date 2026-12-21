@@ -1444,6 +1444,9 @@ function batchSetup(applyAll = true) {
   let onLockWait = () => {};
   let onJournalRead: () => void | Promise<void> = () => {};
   let rosterReads = 0;
+  let apply = true;
+  /** The relay's OK message for writer publishes. */
+  let receipt: string | undefined;
   let failRosterRead = 0;
   let rosterDown = false;
   const publish = vi.fn(async (event: RelayEvent) => {
@@ -1451,7 +1454,10 @@ function batchSetup(applyAll = true) {
     const named = event.tags.flatMap(([tag, value]) =>
       tag === "p" && value ? [value] : [],
     );
-    members = [...new Set([...members, ...named.slice(0, applyAll ? 100 : 1)])];
+    if (apply)
+      members = [
+        ...new Set([...members, ...named.slice(0, applyAll ? 100 : 1)]),
+      ];
     clock++;
     published.push(event);
   });
@@ -1471,6 +1477,7 @@ function batchSetup(applyAll = true) {
       },
       publish: async (event) => {
         await publish(event);
+        return receipt ?? "";
       },
     },
     query: async (filters) => {
@@ -1537,6 +1544,13 @@ function batchSetup(applyAll = true) {
     /** Runs as the relay receives each write, e.g. another owner's admission. */
     onPublish(run: typeof onPublish) {
       onPublish = run;
+    },
+    /** The relay stores what it is sent for an authority, not applying it. */
+    store(on: boolean) {
+      apply = !on;
+      receipt = on
+        ? "pending: waiting for the membership authority"
+        : undefined;
     },
     onSign(run: typeof onSign) {
       onSign = run;
@@ -1628,40 +1642,44 @@ it.each([undefined, "slack"])(
   },
 );
 
-it("retries a refused batch for the same people instead of storing a second beside it", async () => {
+it("stores a new batch beside a refused one, never resending the old row, and a stored one settles it", async () => {
   const t = batchSetup();
   await t.ready();
   const [a = "", b = ""] = people(2);
-  const batches = () =>
+  const rows = () =>
     t.session.outbox
       ?.snapshot()
-      .filter((item) => item.recovery?.key.startsWith("member-add:batch:")) ??
-    [];
-  const refuse = () => {
+      .filter(
+        (item) =>
+          !item.acknowledged &&
+          item.recovery?.key.startsWith("member-add:batch:"),
+      ) ?? [];
+  const again = () =>
+    addChannelMembersAtOnce(
+      t.session,
+      t.id,
+      [a, b],
+      new Map(),
+      new AbortController().signal,
+      false,
+      // The receipts view, which keeps what is already finished.
+      { snapshot: () => t.records(), subscribe: () => () => {} },
+    );
+  t.onPublish(() => {
     throw new PublishRejected("Not sent");
-  };
-  t.onPublish(refuse);
-  await addChannelMembersAtOnce(
-    t.session,
-    t.id,
-    [a, b],
-    new Map(),
-    new AbortController().signal,
-  );
-  const [original] = batches();
-  expect(original).toMatchObject({ delivery: "failed" });
-  // The same people are asked for again, and this time it lands.
+  });
+  await again();
+  const [refused] = rows();
+  expect(refused).toMatchObject({ delivery: "failed" });
+  // Asked again, the relay now stores the request for the authority.
   t.onPublish(() => {});
-  await addChannelMembersAtOnce(
-    t.session,
-    t.id,
-    [a, b],
-    new Map(),
-    new AbortController().signal,
-  );
-  // The original batch was sent again: no second batch was ever stored.
-  expect(t.published.map((event) => event.id)).toEqual([original?.event.id]);
-  expect(batches().filter((item) => !item.acknowledged)).toEqual([]);
+  t.store(true);
+  await again();
+  // A new batch was sent; the refused row was never resent, and the stored
+  // one covers it, so no Not sent row is left to Retry.
+  expect(t.published).toHaveLength(1);
+  expect(t.published[0]?.id).not.toBe(refused?.event.id);
+  expect(rows()).toEqual([]);
 });
 
 it("sends separate signed membership batches for each source", async () => {

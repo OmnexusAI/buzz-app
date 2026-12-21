@@ -924,39 +924,6 @@ async function addMemberBatch(
             }
             const send = () => {
               if (sharedJournal) checkRecipients();
-              // The same people, in the same role, whose last batch did not
-              // get through: that batch is the request, so Retry it rather
-              // than store a second beside a row that still says Not sent.
-              const wanted = new Set(recipients);
-              const earlier =
-                migration === undefined
-                  ? outbox.snapshot().find((item) => {
-                      const { tags } = item.event;
-                      const people = tags.flatMap(([tag, key]) =>
-                        tag === "p" && key ? [key] : [],
-                      );
-                      return (
-                        isBatchAddition(item) &&
-                        !item.acknowledged &&
-                        (item.delivery === "failed" ||
-                          item.delivery === "unknown") &&
-                        item.event.kind === 9000 &&
-                        migrationSource(tags) === undefined &&
-                        tags.some(
-                          ([tag, value]) => tag === "h" && value === channelId,
-                        ) &&
-                        tags.find(([tag]) => tag === "role")?.[1] === role &&
-                        people.length === wanted.size &&
-                        people.every((key) => wanted.has(key)) &&
-                        Date.now() / 1000 - item.event.created_at <
-                          additionLifetimeSeconds
-                      );
-                    })
-                  : undefined;
-              if (earlier) {
-                outbox.retry(earlier.event.id);
-                return earlier.event.id;
-              }
               return outbox.send(
                 {
                   kind: 9000,
