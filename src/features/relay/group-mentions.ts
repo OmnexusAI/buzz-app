@@ -63,6 +63,10 @@ export type VerifiedGroupMention = Readonly<{
   members: readonly string[];
 }>;
 
+/** What `signGroupMentions` logs when `publish` made no message that took
+ * its groups. Tests fail on it, so a send path that skips them is caught. */
+export const GROUP_MENTIONS_DROPPED =
+  "Group mentions were not added to the sent message.";
 let signing: readonly VerifiedGroupMention[] = [];
 /** Host composers only: the first message `send`, `reply`, `forward` or
  * template that `publish` makes synchronously carries a `g` tag for each of
@@ -81,7 +85,7 @@ export function signGroupMentions<T>(
     // bug. The message is already out, so say so instead of throwing: a
     // throw here would make the caller send it again.
     if (groups.length && signing === groups)
-      console.error("Group mentions were not added to the sent message.");
+      console.error(GROUP_MENTIONS_DROPPED);
     return result;
   } finally {
     signing = previous;

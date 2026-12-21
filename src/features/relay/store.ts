@@ -345,6 +345,9 @@ const GROUP_LISTING_MAX = 1000;
 /** Group roster reads in flight at once, well under the session reader's
  * pending cap and the relay's per-minute API budget. */
 const GROUP_ROSTER_READS = 4;
+/** How many mentionable groups the picker reads, a page at a time; a
+ * community past it has its newest this many offered. */
+const MENTIONABLE_GROUPS_MAX = 1000;
 /** How long name search reuses the public channel metadata once read. Typing
  * reads it once; a channel created meanwhile shows up after this. */
 const PUBLIC_CHANNEL_PAGE_TTL = 30_000;
@@ -5337,27 +5340,63 @@ export function createChannelStore(
       })
       .sort(compareChannelAge);
   }
-  /** Groups anyone may mention, with their members, one page. The relay tags
-   * a mentionable group's metadata `["t","mentionable"]` so it can be found
-   * without paging every group; a channel only labelled "mentionable" is not
-   * one, so each result must be a group carrying the bare flag. */
+  /** The relay-signed metadata tagged `["t","mentionable"]`, newest first,
+   * a page at a time through the relay's `(until, before_id)` cursor, up to
+   * `MENTIONABLE_GROUPS_MAX`. */
+  async function readMentionableMetadata(
+    relay: RelayReader & { relayAuthor: string },
+    settings: Parameters<RelayReader["read"]>[1],
+  ) {
+    const events: RelayEvent[] = [];
+    let cursor: { until: number; before_id: string } | undefined;
+    for (;;) {
+      const page = await relay.read(
+        [
+          {
+            kinds: [39000],
+            authors: [relay.relayAuthor],
+            "#t": ["mentionable"],
+            limit: LABELED_CHANNEL_PAGE,
+            ...cursor,
+          },
+        ],
+        settings,
+      );
+      settings?.signal?.throwIfAborted();
+      events.push(...page);
+      if (
+        page.length < LABELED_CHANNEL_PAGE ||
+        events.length >= MENTIONABLE_GROUPS_MAX
+      )
+        return events;
+      // Relay query order is time descending, then ID ascending (also at ties).
+      const last = [...page]
+        .sort((a, b) => b.created_at - a.created_at || compareIds(a.id, b.id))
+        .at(-1);
+      if (
+        !last ||
+        (cursor &&
+          (last.created_at > cursor.until ||
+            (last.created_at === cursor.until && last.id <= cursor.before_id)))
+      )
+        throw new Error("The mentionable groups read did not advance");
+      cursor = { until: last.created_at, before_id: last.id };
+    }
+  }
+  /** Groups anyone may mention, with their members, up to
+   * `MENTIONABLE_GROUPS_MAX`. The relay tags a mentionable group's metadata
+   * `["t","mentionable"]` so it can be found without paging every group; a
+   * channel only labelled "mentionable" is not one, so each result must be a
+   * group carrying the bare flag. */
   async function findMentionableGroups(
     settings?: ChannelReadOptions,
   ): Promise<readonly ChannelSummary[]> {
     if (disposed || !transport || !discovery || options.cachedOnly)
       throw new Error("Relay is unavailable");
-    const metadata = await transport.read(
-      [
-        {
-          kinds: [39000],
-          authors: [transport.relayAuthor],
-          "#t": ["mentionable"],
-          limit: LABELED_CHANNEL_PAGE,
-        },
-      ],
-      { ...settings, fresh: true },
-    );
-    settings?.signal?.throwIfAborted();
+    const metadata = await readMentionableMetadata(transport, {
+      ...settings,
+      fresh: true,
+    });
     const ids = [
       ...new Set(
         metadata.flatMap((event) => {
@@ -5373,9 +5412,15 @@ export function createChannelStore(
       ),
     ];
     if (!ids.length) return [];
-    return (await findGroups({ ...settings, ids })).filter(
-      (group) => group.mentionable && !!group.handle,
-    );
+    const found: ChannelSummary[] = [];
+    for (let start = 0; start < ids.length; start += LABELED_CHANNEL_PAGE)
+      found.push(
+        ...(await findGroups({
+          ...settings,
+          ids: ids.slice(start, start + LABELED_CHANNEL_PAGE),
+        })),
+      );
+    return found.filter((group) => group.mentionable && !!group.handle);
   }
   /** What send checks group chips against: strong exact reads of the
    * relay-signed metadata (39000) of the groups `ids` names and of one page
@@ -5400,6 +5445,9 @@ export function createChannelStore(
       return [...found.values()];
     };
     const read = { ...settings, fresh: true };
+    // One page of mentionable groups for the shared-handle check: this runs
+    // on every group send, and the relay keeps a mentionable group's handle
+    // unique, so only a legacy duplicate past the first page goes unseen.
     const metadata = transport.read(
       [
         {

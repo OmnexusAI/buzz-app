@@ -1,5 +1,5 @@
-import { expect, it, vi } from "vitest";
-import { signGroupMentions } from "./group-mentions";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { GROUP_MENTIONS_DROPPED, signGroupMentions } from "./group-mentions";
 import { createMessages } from "./messages";
 import type { Outbox } from "./outbox";
 
@@ -8,6 +8,17 @@ const person = "2".repeat(64);
 const root = "f".repeat(64);
 const design = "33333333-3333-4333-8333-333333333333";
 const key = (n: number) => n.toString(16).padStart(64, "a");
+
+// Every send path here must take the signed groups: a path that drops them
+// fails the test instead of only logging.
+let logged: ReturnType<typeof vi.spyOn>;
+beforeEach(() => {
+  logged = vi.spyOn(console, "error");
+});
+afterEach(() => {
+  expect(logged).not.toHaveBeenCalledWith(GROUP_MENTIONS_DROPPED);
+  logged.mockRestore();
+});
 
 function setup(mentionable = true) {
   const send = vi.fn(
@@ -53,6 +64,34 @@ it.each(["send", "reply"] as const)(
     expect(groups()).toEqual([{ id: design, handle: "design" }]);
   },
 );
+
+it.each(["sendTemplate", "replyTemplate"] as const)(
+  "puts one g tag for a signed group on a template to schedule, %s",
+  (verb) => {
+    const { messages } = setup();
+    const template = signGroupMentions(
+      [{ id: design, handle: "design", members: [key(1)] }],
+      () =>
+        verb === "sendTemplate"
+          ? messages.sendTemplate("c", "@design take a look", [person])
+          : messages.replyTemplate("c", root, "@design take a look", [person]),
+    );
+    expect(template.tags.filter(([name]) => name === "g")).toEqual([
+      ["g", design],
+    ]);
+  },
+);
+
+it("logs, without throwing, when a publish takes none of its signed groups", () => {
+  const sent = signGroupMentions(
+    [{ id: design, handle: "design", members: [key(1)] }],
+    () => "id",
+  );
+  expect(sent).toBe("id");
+  expect(logged).toHaveBeenCalledWith(GROUP_MENTIONS_DROPPED);
+  // This test means to hit it; the shared check is for every other test.
+  logged.mockClear();
+});
 
 it("sends no g tag for a handle in the text that no chip chose", () => {
   const { messages, tags } = setup();

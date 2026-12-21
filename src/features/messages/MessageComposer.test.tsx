@@ -6,6 +6,7 @@ import { ShortcutsService } from "../shortcuts/service";
 import { registerNavigationShortcuts } from "../../app/shortcuts";
 import { MESSAGE_TOKENS_TAG, signedMessageTokenTags } from "./message-tokens";
 import {
+  GROUP_MENTIONS_DROPPED,
   signedGroupMentions,
   type VerifiedGroupMention,
 } from "../relay/group-mentions";
@@ -224,7 +225,11 @@ const resourceRoute = {
 } as const;
 const resource = { uri: entityHref(resourceRoute), label: "Fix login" };
 
+// A composer send path that doesn't hand its checked groups to the message
+// fails here instead of only logging.
+let consoleError: ReturnType<typeof vi.spyOn> | undefined;
 beforeEach(() => {
+  consoleError = vi.spyOn(console, "error");
   localStorage.clear();
   sessionStorage.clear();
   forgetSoloModelPicks();
@@ -248,6 +253,8 @@ beforeEach(() => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
 afterEach(() => {
+  expect(consoleError).not.toHaveBeenCalledWith(GROUP_MENTIONS_DROPPED);
+  consoleError?.mockRestore();
   cleanup();
   for (const owner of owners.splice(0)) owner.dispose();
   Reflect.deleteProperty(navigator, "locks");
