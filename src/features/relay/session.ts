@@ -186,7 +186,12 @@ import {
   eventVisibility,
   usesTargetVisibility,
 } from "./event-access";
-import { isTransientFailure, ReadError, readErrorKind } from "./errors";
+import {
+  isTransientFailure,
+  ReadError,
+  readErrorKind,
+  refusalStatus,
+} from "./errors";
 import {
   PublishRejected,
   browserOutboxStorage,
@@ -2139,7 +2144,28 @@ export function createRelaySession(
       ),
     channels: channels.queries,
     viewer: transport?.viewer ?? "",
-    ...(groupMentionMarks ? { groupMentions: groupMentionMarks } : {}),
+    ...(groupMentionMarks
+      ? {
+          groupMentions: {
+            ...groupMentionMarks,
+            // A refusal is an answer, so it is not retried.
+            read: (filter, signal, prepare) =>
+              finiteRead([filter], { signal }, (signal) =>
+                readVerified([filter], { signal }, true, prepare).catch(
+                  (error: unknown) => {
+                    if (
+                      error instanceof ReadError &&
+                      error.status !== undefined &&
+                      refusalStatus(error.status)
+                    )
+                      return undefined;
+                    throw error;
+                  },
+                ),
+              ),
+          },
+        }
+      : {}),
     notify,
   });
   let traffic: LiveSubscription | undefined;

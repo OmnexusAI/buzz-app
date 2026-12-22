@@ -649,7 +649,9 @@ A reader:
   the reader keeps no group roster and makes no `#g` read of its own, and
   everything that read returns is an addressed mention of the reader, except
   on the reader's own message. A group's earlier mentions stay after its
-  mentions are turned off, which gates only new sends;
+  mentions are turned off, which gates only new sends. When the relay refuses
+  that read, the reader keeps the group mentions it has, and its `p` mentions
+  never wait on it;
 - inside an ordinary channel read, treats a `g` tag as a mention of the
   reader only when the group is one the channel list already shows them in;
   and

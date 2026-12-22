@@ -58,11 +58,18 @@ export function createInboxFeed({
     signal: AbortSignal,
     prepare: (events: readonly RelayEvent[]) => void,
   ) => Promise<readonly RelayEvent[]>;
-  /** Where the relay advertises `live_mentions.reader_groups`: `mark`
+  /** Where the relay advertises `live_mentions.reader_groups`: `read` is
+   * `addressedRead` for the group read, undefined when the relay refuses the
+   * request itself, as a server with group mentions off does; `mark`
    * records events its mentions-of-me read returned, which mention the viewer
    * by construction, before unread classifies them; `reclassify` has unread
    * classify rows it already held again; `has` asks. */
   groupMentions?: Readonly<{
+    read: (
+      filter: ReadFilter,
+      signal: AbortSignal,
+      prepare: (events: readonly RelayEvent[]) => void,
+    ) => Promise<readonly RelayEvent[] | undefined>;
     mark: (ids: readonly string[]) => void;
     reclassify: (ids: readonly string[]) => void;
     has: (id: string) => boolean;
@@ -82,6 +89,8 @@ export function createInboxFeed({
   let work: Promise<void> | undefined;
   let controller: AbortController | undefined;
   let requested = false;
+  /** The refused group read is logged once per connection. */
+  let refusalLogged = false;
   let snapshot: InboxFeedSnapshot = Object.freeze({
     status: "idle",
     incomplete: [],
@@ -161,6 +170,69 @@ export function createInboxFeed({
       // Authorized responses can have short pages. Only empty ends the walk.
     }
   }
+  /** Reads the stored edits and deletions of `targets`. */
+  async function settle(targets: readonly string[], signal: AbortSignal) {
+    const updates = await overlays(targets, [40003, 5, 9005], signal);
+    const edits = updates.filter((event) => event.kind === 40003);
+    await overlays(
+      [
+        ...new Set([
+          ...retainedEditIds(targets),
+          ...edits.map((event) => event.id),
+        ]),
+      ],
+      [5, 9005],
+      signal,
+    );
+  }
+  /** Mentions of the groups the viewer is in, at parity with `#p`: the relay
+   * resolves which groups are theirs when it reads, so every event it returns
+   * mentions them. Like `#p`, only channels the viewer has joined are
+   * admitted (see admitted). A refused read adds none and keeps those already
+   * marked; the next refresh asks again. */
+  async function readGroupMentions(
+    groups: NonNullable<typeof groupMentions>,
+    settled: ReadonlySet<string>,
+    pending: (events: readonly RelayEvent[]) => void,
+    signal: AbortSignal,
+  ) {
+    const mentions = await groups.read(
+      {
+        kinds: mentionKinds,
+        "#p": [viewer],
+        "#t": MENTIONS_OF_ME,
+        since: Math.floor(Date.now() / 1000) - GROUP_MENTIONS_WINDOW_SECONDS,
+        limit: 50,
+      },
+      signal,
+      (events) => {
+        // Marked first, so these rows are admitted and marked incomplete;
+        // then unread classifies held rows again, with their previews
+        // already guarded.
+        const marked = events.flatMap((event) =>
+          event.tags.some(([name]) => name === "g") ? [event.id] : [],
+        );
+        // Only rows not marked before need classifying again.
+        const added = marked.filter((id) => !groups.has(id));
+        groups.mark(marked);
+        pending(events);
+        groups.reclassify(added);
+      },
+    );
+    if (signal.aborted) return;
+    if (!mentions) {
+      if (!refusalLogged)
+        console.warn("The relay refused the group mentions read.");
+      refusalLogged = true;
+      return;
+    }
+    await settle(
+      project(mentions).flatMap((event) =>
+        settled.has(event.id) ? [] : [event.id],
+      ),
+      signal,
+    );
+  }
   async function refresh() {
     if (closed) return;
     if (work) return work;
@@ -178,9 +250,12 @@ export function createInboxFeed({
           "#p": [viewer],
           limit: 50,
         };
+        const settled = new Set<string>();
         const pending = (events: readonly RelayEvent[]) => {
           if (closed || generation !== epoch || owned.signal.aborted) return;
-          const ids = project(events).map((event) => event.id);
+          const ids = project(events).flatMap((event) =>
+            settled.has(event.id) ? [] : [event.id],
+          );
           if (ids.length)
             publish({
               incomplete: freezeArray([
@@ -188,40 +263,11 @@ export function createInboxFeed({
               ]),
             });
         };
-        const mentions = [
-          ...(await addressedRead(mentionFilter, owned.signal, pending)),
-        ];
-        // Mentions of the groups the viewer is in, at parity with `#p`: the
-        // relay resolves which groups are theirs when it reads, so every
-        // event it returns mentions them. Like `#p`, only channels the
-        // viewer has joined are admitted (see admitted).
-        if (groupMentions && !(closed || generation !== epoch))
-          mentions.push(
-            ...(await addressedRead(
-              {
-                kinds: mentionKinds,
-                "#p": [viewer],
-                "#t": MENTIONS_OF_ME,
-                since:
-                  Math.floor(Date.now() / 1000) - GROUP_MENTIONS_WINDOW_SECONDS,
-                limit: 50,
-              },
-              owned.signal,
-              (events) => {
-                // Marked first, so these rows are admitted and marked
-                // incomplete; then unread classifies held rows again, with
-                // their previews already guarded.
-                const marked = events.flatMap((event) =>
-                  event.tags.some(([name]) => name === "g") ? [event.id] : [],
-                );
-                // Only rows not marked before need classifying again.
-                const added = marked.filter((id) => !groupMentions.has(id));
-                groupMentions.mark(marked);
-                pending(events);
-                groupMentions.reclassify(added);
-              },
-            )),
-          );
+        const mentions = await addressedRead(
+          mentionFilter,
+          owned.signal,
+          pending,
+        );
         if (closed || generation !== epoch) return;
         // Retry older failed targets even when newer addressed rows pushed them
         // beyond the latest page; never clear an unchecked exact ID.
@@ -231,19 +277,25 @@ export function createInboxFeed({
             ...project(mentions).map((event) => event.id),
           ]),
         ];
-        const updates = await overlays(targets, [40003, 5, 9005], owned.signal);
-        const edits = updates.filter((event) => event.kind === 40003);
-        await overlays(
-          [
-            ...new Set([
-              ...retainedEditIds(targets),
-              ...edits.map((event) => event.id),
-            ]),
-          ],
-          [5, 9005],
-          owned.signal,
-        );
+        await settle(targets, owned.signal);
         if (closed || generation !== epoch) return;
+        if (groupMentions) {
+          // The viewer's own mentions are settled first, so no failure or
+          // retry of the group read holds them back.
+          for (const id of targets) settled.add(id);
+          publish({
+            incomplete: freezeArray(
+              snapshot.incomplete.filter((id) => !settled.has(id)),
+            ),
+          });
+          await readGroupMentions(
+            groupMentions,
+            settled,
+            pending,
+            owned.signal,
+          );
+          if (closed || generation !== epoch) return;
+        }
         publish({
           status: "ready",
           incomplete: [],
@@ -306,6 +358,7 @@ export function createInboxFeed({
     },
     reconnect() {
       reactions.reconnect();
+      refusalLogged = false;
       if (requested) void refresh();
     },
     clear: () => clear(),

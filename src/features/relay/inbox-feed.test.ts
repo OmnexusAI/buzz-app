@@ -9,6 +9,7 @@ import type { RelayEvent, ReadFilter } from "./events";
 import type { LiveCallbacks } from "./live";
 import { byteSize } from "./budget";
 import { createInboxFeed } from "./inbox-feed";
+import { ReadError } from "./errors";
 
 // General #e reads return an empty terminal page. The ordinary #p response is
 // still explicitly gated by each test; no incidental timer orders admission.
@@ -194,6 +195,123 @@ it("guards a retained group message's preview before unread classifies it again 
     mentioned: true,
   });
   expect(unguarded).toBe(false);
+});
+/** Answers each addressed read: `#p` with `direct`, the group read with
+ * `groups`, which may throw as a relay would. */
+function answering(
+  direct: () => RelayEvent[],
+  groups: () => RelayEvent[] | Promise<RelayEvent[]>,
+) {
+  const h = setup(false, true);
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  h.query.mockImplementation(async (filters: readonly ReadFilter[]) => {
+    if (filters[0]?.["#t"]) return groups();
+    return filters[0]?.["#p"] ? direct() : [];
+  });
+  const asked = (tag: "#t" | "#e") =>
+    h.query.mock.calls.filter(([filters]) => filters[0]?.[tag]).length;
+  return { ...h, asked };
+}
+const refusal = () => {
+  throw new ReadError("unavailable", "Relay request failed (400)", 400);
+};
+it("settles direct mentions when the relay refuses the group mentions read, asking and logging once", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const direct: RelayEvent[] = [];
+  let answer: () => RelayEvent[] = refusal;
+  const h = answering(
+    () => direct,
+    () => answer(),
+  );
+  const mention = addressed(h, "direct", 21);
+  direct.push(mention);
+  const grouped = message(h.alice, "room", "@team look", 20, [
+    ["g", "33333333-3333-4333-8333-333333333333"],
+  ]);
+  await h.session.inboxFeed.ensure();
+  expect(h.session.inboxFeed.snapshot()).toEqual({
+    status: "ready",
+    incomplete: [],
+    error: undefined,
+  });
+  expect(h.session.unread.inbox().items.map((item) => item.messageId)).toEqual([
+    mention.id,
+  ]);
+  expect(h.asked("#t")).toBe(1);
+  expect(h.asked("#e")).toBeGreaterThan(0);
+  await h.session.inboxFeed.refresh();
+  expect(h.asked("#t")).toBe(2);
+  expect(warn).toHaveBeenCalledTimes(1);
+  // A new connection logs again.
+  h.session.inboxFeed.reconnect();
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
+  await h.session.inboxFeed.refresh();
+  // The next refresh another server answers brings the group mention.
+  answer = () => [grouped];
+  await h.session.inboxFeed.refresh();
+  expect(h.session.unread.inbox().items.map((item) => item.messageId)).toEqual([
+    mention.id,
+    grouped.id,
+  ]);
+  warn.mockRestore();
+});
+it("keeps loaded group mentions, and that they mention the viewer, when a later read is refused", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let answer: () => RelayEvent[] = refusal;
+  const h = answering(
+    () => [],
+    () => answer(),
+  );
+  const grouped = message(h.alice, "room", "@team look", 20, [
+    ["g", "33333333-3333-4333-8333-333333333333"],
+  ]);
+  answer = () => [grouped];
+  await h.session.inboxFeed.ensure();
+  const before = h.session.unread
+    .inbox()
+    .items.find((item) => item.messageId === grouped.id);
+  const attention = h.session.unread.attention("room", grouped.id);
+  expect(before).toMatchObject({ mentioned: true });
+  answer = refusal;
+  await h.session.inboxFeed.refresh();
+  expect(h.session.inboxFeed.snapshot()).toMatchObject({
+    status: "ready",
+    incomplete: [],
+  });
+  expect(
+    h.session.unread
+      .inbox()
+      .items.find((item) => item.messageId === grouped.id),
+  ).toEqual(before);
+  expect(h.session.unread.attention("room", grouped.id)).toEqual(attention);
+  warn.mockRestore();
+});
+it("settles direct mentions before the group mentions read, and shows its outage without holding them back", async () => {
+  const held = deferred<RelayEvent[]>();
+  const direct: RelayEvent[] = [];
+  const h = answering(
+    () => direct,
+    () => held.promise,
+  );
+  const mention = addressed(h, "direct", 21);
+  direct.push(mention);
+  const work = h.session.inboxFeed.ensure();
+  await vi.waitFor(() => expect(h.asked("#t")).toBe(1));
+  expect(h.session.inboxFeed.snapshot()).toMatchObject({
+    status: "loading",
+    incomplete: [],
+  });
+  // Not a refusal or an outage worth retrying, so it fails at once.
+  held.reject(new ReadError("denied", "Relay request failed (403)", 403));
+  await work;
+  expect(h.session.inboxFeed.snapshot()).toMatchObject({
+    status: "error",
+    error: "Relay request failed (403)",
+    incomplete: [],
+  });
+  expect(h.session.unread.inbox().items.map((item) => item.messageId)).toEqual([
+    mention.id,
+  ]);
 });
 it("reads no group mentions where the relay doesn't advertise them for the reader", async () => {
   const h = setup();
