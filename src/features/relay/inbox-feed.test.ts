@@ -313,6 +313,65 @@ it("settles direct mentions before the group mentions read, and shows its outage
     mention.id,
   ]);
 });
+it("retries a group mention's failed edits apart from direct mentions, which it never holds back", async () => {
+  const direct: RelayEvent[] = [];
+  const h = answering(
+    () => direct,
+    () => [grouped],
+  );
+  const grouped = message(h.alice, "room", "@team look", 20, [
+    ["g", "33333333-3333-4333-8333-333333333333"],
+  ]);
+  const answer = h.query.getMockImplementation();
+  let broken = true;
+  h.query.mockImplementation(async (filters) => {
+    // Denied, so it fails at once instead of retrying.
+    if (broken && filters[0]?.["#e"]?.includes(grouped.id))
+      throw new ReadError("denied", "Relay request failed (403)", 403);
+    return answer?.(filters) ?? [];
+  });
+  await h.session.inboxFeed.ensure();
+  expect(h.session.inboxFeed.snapshot()).toMatchObject({
+    status: "error",
+    incomplete: [grouped.id],
+  });
+  const mention = addressed(h, "direct", 21);
+  direct.push(mention);
+  await h.session.inboxFeed.refresh();
+  expect(h.asked("#t")).toBe(2);
+  expect(h.session.inboxFeed.snapshot()).toMatchObject({
+    status: "error",
+    incomplete: [grouped.id],
+  });
+  broken = false;
+  await h.session.inboxFeed.refresh();
+  expect(h.session.inboxFeed.snapshot()).toMatchObject({
+    status: "ready",
+    incomplete: [],
+  });
+});
+it("shows a refused channel lookup after the group mentions read as an error, not as a refused read", async () => {
+  vi.useFakeTimers();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const h = answering(
+    () => [],
+    () => [
+      message(h.alice, "unknown", "@team look", 20, [
+        ["g", "33333333-3333-4333-8333-333333333333"],
+      ]),
+    ],
+  );
+  const answer = h.query.getMockImplementation();
+  h.query.mockImplementation(async (filters) =>
+    filters[0]?.kinds?.includes(39000) ? refusal() : (answer?.(filters) ?? []),
+  );
+  const work = h.session.inboxFeed.ensure();
+  await vi.advanceTimersByTimeAsync(20_000);
+  await work;
+  expect(h.session.inboxFeed.snapshot().status).toBe("error");
+  expect(warn).not.toHaveBeenCalled();
+  warn.mockRestore();
+});
 it("reads no group mentions where the relay doesn't advertise them for the reader", async () => {
   const h = setup();
   h.admit([h.viewer.pubkey, h.alice.pubkey]);

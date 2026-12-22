@@ -89,6 +89,9 @@ export function createInboxFeed({
   let work: Promise<void> | undefined;
   let controller: AbortController | undefined;
   let requested = false;
+  /** Incomplete targets that mention the viewer only through a group. They
+   * are retried after the viewer's own mentions, never with them. */
+  const groupOnly = new Set<string>();
   /** The refused group read is logged once per connection. */
   let refusalLogged = false;
   let snapshot: InboxFeedSnapshot = Object.freeze({
@@ -96,14 +99,12 @@ export function createInboxFeed({
     incomplete: [],
   });
   const listeners = new Set<() => void>();
+  const direct = (event: RelayEvent) =>
+    event.tags.some(([name, value]) => name === "p" && value === viewer);
   // Metadata can hide a row without revoking access. Settle its overlays before
   // later ordinary metadata can reveal the retained mention.
   const admitted = (event: RelayEvent) => {
-    if (
-      !event.tags.some(([name, value]) => name === "p" && value === viewer) &&
-      !groupMentions?.has(event.id)
-    )
-      return false;
+    if (!direct(event) && !groupMentions?.has(event.id)) return false;
     const hs = event.tags.filter(([name]) => name === "h");
     return (
       hs.length === 0 ||
@@ -189,7 +190,8 @@ export function createInboxFeed({
    * resolves which groups are theirs when it reads, so every event it returns
    * mentions them. Like `#p`, only channels the viewer has joined are
    * admitted (see admitted). A refused read adds none and keeps those already
-   * marked; the next refresh asks again. */
+   * marked; the next refresh asks again. Settles what it returned, with
+   * group mentions an earlier refresh left incomplete. */
   async function readGroupMentions(
     groups: NonNullable<typeof groupMentions>,
     settled: ReadonlySet<string>,
@@ -215,6 +217,8 @@ export function createInboxFeed({
         // Only rows not marked before need classifying again.
         const added = marked.filter((id) => !groups.has(id));
         groups.mark(marked);
+        for (const event of project(events))
+          if (!direct(event)) groupOnly.add(event.id);
         pending(events);
         groups.reclassify(added);
       },
@@ -224,12 +228,14 @@ export function createInboxFeed({
       if (!refusalLogged)
         console.warn("The relay refused the group mentions read.");
       refusalLogged = true;
-      return;
     }
     await settle(
-      project(mentions).flatMap((event) =>
-        settled.has(event.id) ? [] : [event.id],
-      ),
+      [
+        ...new Set([
+          ...snapshot.incomplete,
+          ...project(mentions ?? []).map((event) => event.id),
+        ]),
+      ].filter((id) => !settled.has(id)),
       signal,
     );
   }
@@ -273,7 +279,7 @@ export function createInboxFeed({
         // beyond the latest page; never clear an unchecked exact ID.
         const targets = [
           ...new Set([
-            ...snapshot.incomplete,
+            ...snapshot.incomplete.filter((id) => !groupOnly.has(id)),
             ...project(mentions).map((event) => event.id),
           ]),
         ];
@@ -296,6 +302,7 @@ export function createInboxFeed({
           );
           if (closed || generation !== epoch) return;
         }
+        groupOnly.clear();
         publish({
           status: "ready",
           incomplete: [],

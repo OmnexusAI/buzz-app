@@ -186,12 +186,7 @@ import {
   eventVisibility,
   usesTargetVisibility,
 } from "./event-access";
-import {
-  isTransientFailure,
-  ReadError,
-  readErrorKind,
-  refusalStatus,
-} from "./errors";
+import { isTransientFailure, ReadError, readErrorKind } from "./errors";
 import {
   PublishRejected,
   browserOutboxStorage,
@@ -997,6 +992,7 @@ export function createRelaySession(
       events: readonly RelayEvent[],
       raw: readonly RelayEvent[],
     ) => void,
+    page?: { requestFailed: (error: unknown) => void },
   ): Promise<readonly RelayEvent[]>;
   async function readVerified(
     filters: readonly ReadFilter[],
@@ -1006,7 +1002,11 @@ export function createRelaySession(
       events: readonly RelayEvent[],
       raw: readonly RelayEvent[],
     ) => void,
-    page?: { withRelayCount: true },
+    page?: {
+      withRelayCount?: true;
+      /** This read's own request failed, not a lookup its answer needed. */
+      requestFailed?: (error: unknown) => void;
+    },
   ) {
     // A null session can never acquire a transport; retrying it cannot recover.
     if (!transport) throw new Error("Relay is disconnected");
@@ -1074,6 +1074,7 @@ export function createRelaySession(
         filters.every((filter) => filter["#h"]?.length)
       )
         channels.denyChannel(id, error);
+      page?.requestFailed?.(error);
       throw error;
     }
     // A profile read stays valid across an access change; see isProfileFilter.
@@ -1151,7 +1152,7 @@ export function createRelaySession(
             [39000, 39002, 9007].includes(event.kind) ||
             visible.includes(event),
         );
-    return page ? { events: result, relayCount } : result;
+    return page?.withRelayCount ? { events: result, relayCount } : result;
   }
   /** The relay's verified answer only: no projection, discovery or inbox. */
   async function relayRead(
@@ -2150,19 +2151,26 @@ export function createRelaySession(
             ...groupMentionMarks,
             // A refusal is an answer, so it is not retried.
             read: (filter, signal, prepare) =>
-              finiteRead([filter], { signal }, (signal) =>
-                readVerified([filter], { signal }, true, prepare).catch(
-                  (error: unknown) => {
-                    if (
-                      error instanceof ReadError &&
-                      error.status !== undefined &&
-                      refusalStatus(error.status)
-                    )
-                      return undefined;
-                    throw error;
-                  },
-                ),
-              ),
+              finiteRead([filter], { signal }, async (signal) => {
+                let refused = false;
+                try {
+                  return await readVerified(
+                    [filter],
+                    { signal },
+                    true,
+                    prepare,
+                    {
+                      requestFailed(error) {
+                        refused =
+                          error instanceof ReadError && error.status === 400;
+                      },
+                    },
+                  );
+                } catch (error) {
+                  if (refused) return undefined;
+                  throw error;
+                }
+              }),
           },
         }
       : {}),
