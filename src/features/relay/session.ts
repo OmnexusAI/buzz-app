@@ -1181,10 +1181,12 @@ export function createRelaySession(
       // What only `resolveChannels` looks up is known for agents alone.
       const viewers = filters.every((filter) => resolves(filter, false));
       if (!viewers) for (const id of ids) learnedByAgents(id);
-      await channels.queries.resolve?.(
-        ids,
-        viewers ? { ...settings, viewerLookup: true } : settings,
-      );
+      // Lookups for agents alone are agents' (`viewerLookup: false`), so they
+      // never change the channel list's status.
+      await channels.queries.resolve?.(ids, {
+        ...settings,
+        viewerLookup: viewers,
+      });
       // A read of every channel keeps what visibility keeps below.
       if (!broad)
         events = events.filter((event) => {
@@ -2725,9 +2727,12 @@ export function createRelaySession(
           if (!batch.includes(id)) attendReading.delete(id);
         if (!batch.length) return Promise.resolve();
         // In the background lane, so an interactive read never waits behind it.
+        // An agents' watch lookup, not the viewer's: it must not change the
+        // list's status, as the agents' other lookups don't.
         return resolve(batch, {
           signal: lifetime.signal,
           priority: "background",
+          viewerLookup: false,
         })
           .catch(() => {})
           .finally(() => {

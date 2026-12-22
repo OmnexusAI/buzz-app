@@ -2788,8 +2788,9 @@ export function createChannelStore(
        * read someone asked for, which ignores an earlier stalled follow. */
       follow?: false | "retry";
       /** An agent's lookup (or a settle for one): what it applies recovers
-       * nothing the viewer's own discovery needs, so a list in `error` stays in
-       * `error`. Live events and the viewer's lookups clear it, as before. */
+       * nothing the viewer's own discovery needs, so the list keeps its status
+       * and error (`error`, `loading`, ...). Live events and the viewer's
+       * lookups clear it, as before. */
       agentLookup?: boolean;
     } = {},
   ) {
@@ -2919,11 +2920,14 @@ export function createChannelStore(
       appliedEpoch = epoch;
       const asOf = now();
       const rosterAsOf = complete ? asOf : list.rosterAsOf;
-      const failed = agentLookup && list.status === "error";
+      // An agent's apply never changes the list's status or error: only the
+      // viewer's own discovery, live events and lookups do.
       setList(
         {
-          status: failed ? "error" : "ready",
-          ...(failed && list.error !== undefined ? { error: list.error } : {}),
+          status: agentLookup ? list.status : "ready",
+          ...(agentLookup && list.error !== undefined
+            ? { error: list.error }
+            : {}),
           channels,
           ...(coverage ? { coverage } : {}),
           asOf,
