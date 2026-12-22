@@ -5096,6 +5096,9 @@ html[data-keyboard-navigation] .activityExpansion {
   position: static;
   grid-area: 1 / 2;
   width: auto;
+  /* Reserve Stop's width while the trigger sets the row height in Compact. */
+  align-self: center;
+  height: 0;
 }
 .activityBubbleControls[data-stopping] .inlineStopContent {
   mask-image: none;
