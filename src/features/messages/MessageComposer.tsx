@@ -4646,6 +4646,8 @@ function Composer({
     try {
       const tokens = signedTokens(captured);
       messageTokenTags(tokens, composerMarkdown(captured));
+      const teams = draftTeams(captured);
+      teamMentionTags(teams);
       if (command && onCommand) {
         const handled = onCommand(command, attempt.signal);
         if (handled !== false) {
