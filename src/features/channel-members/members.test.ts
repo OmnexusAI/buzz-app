@@ -1449,6 +1449,7 @@ function batchSetup(applyAll = true) {
   let receipt: string | undefined;
   let failRosterRead = 0;
   let rosterDown = false;
+  let onSave: () => void = () => {};
   const publish = vi.fn(async (event: RelayEvent) => {
     await onPublish(event);
     const named = event.tags.flatMap(([tag, value]) =>
@@ -1520,6 +1521,7 @@ function batchSetup(applyAll = true) {
       return records;
     },
     save: (next) => {
+      onSave();
       records = structuredClone(next);
     },
   };
@@ -1554,6 +1556,10 @@ function batchSetup(applyAll = true) {
     },
     onSign(run: typeof onSign) {
       onSign = run;
+    },
+    /** Runs before each Outbox save, which fails if it throws. */
+    onSave(run: typeof onSave) {
+      onSave = run;
     },
     onLockWait(run: typeof onLockWait) {
       onLockWait = run;
@@ -1761,6 +1767,63 @@ it.each([
     expect(t.records().filter((item) => !item.acknowledged)).toHaveLength(1);
   },
 );
+
+it.each(["roster read", "Outbox save"])(
+  "keeps a migration batch the relay stored as requested when a later %s fails",
+  async (failing) => {
+    const t = batchSetup();
+    await t.ready();
+    t.store(true);
+    t.onPublish(() => {
+      if (failing === "roster read") t.rosterDown(true);
+      else
+        t.onSave(() => {
+          throw new Error("Storage unavailable");
+        });
+    });
+    const results = await Promise.allSettled(
+      people(2).map((key) =>
+        t.session.memberAdditions.add(t.id, key, { migration: "slack" }),
+      ),
+    );
+    expect(results).toEqual(
+      Array.from({ length: 2 }, () => ({
+        status: "fulfilled",
+        value: "requested",
+      })),
+    );
+    expect(t.publish).toHaveBeenCalledOnce();
+    if (failing === "roster read")
+      expect(t.records().filter((item) => !item.acknowledged)).toEqual([]);
+  },
+);
+
+it("fails only the people a stored migration batch did not name when the next batch fails", async () => {
+  const t = batchSetup();
+  await t.ready();
+  t.store(true);
+  t.onPublish(() => {
+    if (t.published.length) throw new PublishRejected("Not sent");
+  });
+  // One batch names at most 100 people.
+  const results = await Promise.allSettled(
+    people(102).map((key) =>
+      t.session.memberAdditions.add(t.id, key, { migration: "slack" }),
+    ),
+  );
+  expect(results).toEqual([
+    ...Array.from({ length: 100 }, () => ({
+      status: "fulfilled",
+      value: "requested",
+    })),
+    ...Array.from({ length: 2 }, () => ({
+      status: "rejected",
+      reason: new Error("Not sent"),
+    })),
+  ]);
+  // The second batch was the last write: nobody fell back to a single addition.
+  expect(t.publish).toHaveBeenCalledTimes(2);
+});
 
 it.each([
   { missing: 1, dismissed: true },

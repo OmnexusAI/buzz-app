@@ -197,9 +197,11 @@ it("adds everyone singly when the batch fails", async () => {
     new AbortController().signal,
     add,
     undefined,
-    async () => {
-      throw new Error("Roster unavailable");
-    },
+    async () => ({
+      members: new Set<string>(),
+      stored: new Set<string>(),
+      error: new Error("Roster unavailable"),
+    }),
   );
   await Promise.all(["one", "two"].map((key) => owner.add("channel", key)));
   expect(add).toHaveBeenCalledTimes(2);

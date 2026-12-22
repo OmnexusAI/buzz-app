@@ -25,8 +25,8 @@ export function createMemberAdditions(
     // biome-ignore lint/suspicious/noConfusingVoidType: A confirmed addition returns nothing, as callers already expect; only a stored request says "requested".
   ) => Promise<void | "requested">,
   receipts?: LocalEvents,
-  /** Adds several people at once; returns who the roster then shows and who a
-   * stored batch named. */
+  /** Adds several people at once; returns who the roster then shows, who a
+   * stored batch named and what stopped it. Never rejects. */
   addAtOnce?: (
     channelId: string,
     pubkeys: readonly string[],
@@ -161,14 +161,19 @@ export function createMemberAdditions(
         .then(async () => {
           signal.throwIfAborted();
           if (!confirmed) {
-            const batched = await (migration === undefined
-              ? shown?.catch(() => undefined)
-              : shown);
+            const batched = await shown;
             if (batched?.members.has(pubkey)) intent.confirmed = true;
             else {
               // A batch the relay stored is the request for everyone it
               // named: a single beside it would be a second request. Only
-              // someone it didn't cover gets a single.
+              // someone it didn't cover gets a single, or for a migration,
+              // which has no fallback, what stopped the batch.
+              if (
+                migration !== undefined &&
+                batched?.error !== undefined &&
+                !batched.stored.has(pubkey)
+              )
+                throw batched.error;
               const requested = batched?.stored.has(pubkey)
                 ? true
                 : (await add(channelId, pubkey, intent)) === "requested";

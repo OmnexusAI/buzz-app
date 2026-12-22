@@ -166,11 +166,13 @@ export type MemberAdditionIntent = {
   batchReceipt?: string | undefined;
 };
 
-/** What one batch did: who the roster then shows, and who a batch the relay
- * stored for the membership authority named. Per call, never kept on an intent. */
+/** What one batch did: who the roster then shows, who a batch the relay stored
+ * for the membership authority named, and what stopped it early, if anything.
+ * Per call, never kept on an intent. */
 export type BatchResult = {
   members: ReadonlySet<string>;
   stored: ReadonlySet<string>;
+  error?: unknown;
 };
 
 /** Require the original batch's ownership before admitting a retry. */
@@ -677,9 +679,11 @@ const batchLimit = 100;
  * 100 people, then reads the roster once. Returns everyone it shows, including
  * people already there. A relay without batch support adds only the first
  * person each event names. Ordinary additions are best effort. For a
- * migration, a failed send or roster read stops the batch without fallback.
- * Everyone not returned is left to `addChannelMember`, which also says
- * why they failed, as is anyone with an earlier single addition pending, so a
+ * migration, a failed send or roster read stops the batch. Never rejects: a
+ * failure is returned beside what the batch had already learned, so it can't
+ * hide a stored request. The caller fails a migration's other people with it.
+ * Otherwise everyone not returned is left to `addChannelMember`, which also
+ * says why they failed, as is anyone with an earlier single addition pending, so a
  * stale role is never resent. A labeled batch can reuse an unresolved receipt
  * for the same role and recipients after a fresh roster check. A batch stays
  * in Outbox until everyone it names is settled.
@@ -695,18 +699,26 @@ export async function addChannelMembersAtOnce(
   receipts?: LocalEvents,
 ): Promise<BatchResult> {
   const { migration } = intents.values().next().value ?? {};
-  return withMemberMigration(session.outbox, channelId, migration, (journal) =>
-    addMemberBatch(
-      session,
-      channelId,
-      people,
-      intents,
-      signal,
-      soloParticipant,
-      receipts,
-      journal,
-    ),
-  );
+  const members = new Set<string>();
+  const stored = new Set<string>();
+  try {
+    await withMemberMigration(session.outbox, channelId, migration, (journal) =>
+      addMemberBatch(
+        session,
+        channelId,
+        people,
+        intents,
+        signal,
+        soloParticipant,
+        receipts,
+        { members, stored },
+        journal,
+      ),
+    );
+    return { members, stored };
+  } catch (error) {
+    return { members, stored, error };
+  }
 }
 
 async function addMemberBatch(
@@ -717,13 +729,12 @@ async function addMemberBatch(
   signal: AbortSignal,
   soloParticipant: boolean,
   receipts: LocalEvents | undefined,
+  /** Filled in as the batch learns it, so a later failure leaves it. */
+  learned: { members: Set<string>; stored: Set<string> },
   sharedJournal?: RecoveryJournal,
-): Promise<BatchResult> {
-  const confirmed = new Set<string>();
-  const stored = new Set<string>();
-  const result = (): BatchResult => ({ members: confirmed, stored });
+): Promise<void> {
   const outbox = session.outbox;
-  if (people.length < 2 || !outbox) return result();
+  if (people.length < 2 || !outbox) return;
   const { migration, batchReceipt } = intents.values().next().value ?? {};
   const allowed = () =>
     soloParticipant
@@ -743,7 +754,7 @@ async function addMemberBatch(
     await outbox.ready();
     return true;
   });
-  if (!loaded) return result();
+  if (!loaded) return;
   const singles = (
     sharedJournal ? await sharedJournal.read() : (receipts ?? outbox).snapshot()
   ).filter(
@@ -787,12 +798,12 @@ async function addMemberBatch(
       // can finish its exact Bot grant.
       !(soloParticipant && knownAgent(session, key)),
   );
-  if (eligible.length < 2) return result();
+  if (eligible.length < 2) return;
   const before = allowed()
     ? await attempt(() => session.channelWrites.refreshMembership(channelId))
     : undefined;
   signal.throwIfAborted();
-  if (!before || !allowed()) return result();
+  if (!before || !allowed()) return;
   const groups = new Map<string | undefined, string[]>();
   for (const key of eligible)
     if (!before.members?.includes(key)) {
@@ -958,7 +969,7 @@ async function addMemberBatch(
           // For ordinary additions, a refusal or unknown result leaves the roster to decide.
           await attempt(() => waitForAddition(outbox, id, signal));
           if (session.additionRequested?.(id)) {
-            for (const key of recipients) stored.add(key);
+            for (const key of recipients) learned.stored.add(key);
             // Stored for the authority: nothing more for this receipt to wait on.
             await outbox.acknowledge(id).catch(() => {});
           }
@@ -967,8 +978,7 @@ async function addMemberBatch(
       ? await attempt(() => session.channelWrites.refreshMembership(channelId))
       : before;
     for (const key of eligible)
-      if (after?.members?.includes(key)) confirmed.add(key);
-    return result();
+      if (after?.members?.includes(key)) learned.members.add(key);
   } finally {
     await settleBatchAdditions(session, channelId, receipts);
   }
