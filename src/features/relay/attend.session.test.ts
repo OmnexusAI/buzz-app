@@ -1987,57 +1987,87 @@ it("keeps the channel list in error when an agents' watch lookup finishes after 
   expect(h.owner.session.channels.list().status).toBe("error");
 });
 
-it.each([
-  ["an agents' read of every channel leaves it in error", [9, 7], "error"],
-  ["the viewer's own read of messages makes it ready", [9], "ready"],
-] as const)(
-  "after a failed refresh retry, a lookup that finishes late: %s",
-  async (_, kinds, expected) => {
-    const h = harness();
-    await h.discover();
-    const reading = h.owner.session.read(
-      [{ kinds: [...kinds], since: 11, until: 20, limit: 16 }],
-      { fresh: true, resolveChannels: true },
-    );
+/** Holds a lookup of OPEN while a refresh retry fails, then answers it with
+ * `channel(OPEN)`, and gives the list's status. `start` begins the lookup and
+ * `release` answers what it was reading before the lookup. */
+async function lateLookupStatus(
+  start: (h: ReturnType<typeof harness>) => Promise<unknown>,
+  page?: () => RelayEvent[],
+) {
+  const h = harness();
+  await h.discover();
+  const reading = start(h);
+  if (page) {
     const asked = () =>
       h.wire.pending.findIndex((entry) =>
         entry.filters.some((filter) => filter.kinds?.includes(9)),
       );
     await vi.waitFor(() => expect(asked()).not.toBe(-1));
-    h.wire.pending.splice(asked(), 1)[0]?.respond([
-      signed(other, {
-        kind: 9,
-        content: "message",
-        created_at: 15,
-        tags: [["h", OPEN]],
-      }),
-    ] as RelayEvent[]);
-    // The lookup of its channel is held while a refresh retry fails.
-    await vi.waitFor(() =>
-      expect(h.wire.pending.some((entry) => asks(entry.filters, OPEN))).toBe(
-        true,
-      ),
+    h.wire.pending.splice(asked(), 1)[0]?.respond(page());
+  }
+  // The lookup of its channel is held while a refresh retry fails.
+  await vi.waitFor(() =>
+    expect(h.wire.pending.some((entry) => asks(entry.filters, OPEN))).toBe(
+      true,
+    ),
+  );
+  h.owner.session.channels.refreshList?.();
+  const roster = () =>
+    h.wire.pending.findIndex(
+      (entry) =>
+        !entry.signal?.aborted && !entry.filters.some((filter) => filter["#d"]),
     );
-    h.owner.session.channels.refreshList?.();
-    const roster = () =>
-      h.wire.pending.findIndex(
-        (entry) =>
-          !entry.signal?.aborted &&
-          !entry.filters.some((filter) => filter["#d"]),
-      );
-    await vi.waitFor(() => expect(roster()).not.toBe(-1));
-    h.wire.pending.splice(roster(), 1)[0]?.fail(new Error("down"));
-    await vi.waitFor(() =>
-      expect(h.owner.session.channels.list().status).toBe("error"),
+  await vi.waitFor(() => expect(roster()).not.toBe(-1));
+  h.wire.pending.splice(roster(), 1)[0]?.fail(new Error("down"));
+  await vi.waitFor(() =>
+    expect(h.owner.session.channels.list().status).toBe("error"),
+  );
+  h.wire.pending
+    .splice(
+      h.wire.pending.findIndex((entry) => asks(entry.filters, OPEN)),
+      1,
+    )[0]
+    ?.respond(channel(OPEN, "public") as RelayEvent[]);
+  await reading;
+  await flush();
+  return h.owner.session.channels.list().status;
+}
+
+const message = () =>
+  signed(other, {
+    kind: 9,
+    content: "message",
+    created_at: 15,
+    tags: [["h", OPEN]],
+  }) as RelayEvent;
+
+it.each([
+  ["chat kinds only", [9], []],
+  ["other kinds too", [9, 7], []],
+  [
+    "a page that also carries metadata and a roster",
+    [9, 7],
+    channel(OPEN, "public"),
+  ],
+] as const)(
+  "leaves the channel list in error when an agents' read of every channel finishes late after a failed refresh retry: %s",
+  async (_, kinds, extra) => {
+    const status = await lateLookupStatus(
+      (h) =>
+        h.owner.session.read(
+          [{ kinds: [...kinds], since: 11, until: 20, limit: 16 }],
+          { fresh: true, resolveChannels: true },
+        ),
+      () => [message(), ...(extra as RelayEvent[])],
     );
-    h.wire.pending
-      .splice(
-        h.wire.pending.findIndex((entry) => asks(entry.filters, OPEN)),
-        1,
-      )[0]
-      ?.respond(channel(OPEN, "public") as RelayEvent[]);
-    await reading;
-    await flush();
-    expect(h.owner.session.channels.list().status).toBe(expected);
+    expect(status).toBe("error");
   },
 );
+
+it("makes the channel list ready when the viewer's own lookup finishes late after a failed refresh retry", async () => {
+  // The control: a viewer path that is not an agents' read clears the error.
+  const status = await lateLookupStatus(
+    (h) => h.owner.session.channels.resolve?.([OPEN]) ?? Promise.resolve(),
+  );
+  expect(status).toBe("ready");
+});

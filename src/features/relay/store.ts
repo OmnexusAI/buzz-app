@@ -3947,6 +3947,8 @@ export function createChannelStore(
   ) {
     if (disposed || !transport || !discovery || options.cachedOnly)
       throw new Error("Relay is unavailable");
+    const agentRead =
+      settings?.viewerLookup === false || settings?.agentLookup === true;
     // `unnamed` also reads an authorized channel whose metadata has not
     // arrived yet (the full pass applies rosters before it reads names):
     // a label lookup needs its creator and labels now, not after the pass.
@@ -4157,7 +4159,7 @@ export function createChannelStore(
         observedAt,
         follow: "retry",
         // An agent's lookup leaves a list in error as it is.
-        ...(settings?.viewerLookup === false ? { agentLookup: true } : {}),
+        ...(agentRead ? { agentLookup: true } : {}),
       },
     );
     // Successful verified lookup may restore the same public version after
@@ -4206,7 +4208,7 @@ export function createChannelStore(
           return current ? [current] : [];
         }),
         settings,
-        settings.viewerLookup === false,
+        agentRead,
       );
   }
   /** Find active public channels the viewer has not joined, by name.
@@ -5473,7 +5475,9 @@ export function createChannelStore(
       settle(channelIds, {
         ...(options?.signal ? { signal: options.signal } : {}),
         ...(options?.consistency ? { consistency: options.consistency } : {}),
-        ...(options?.viewerLookup === false ? { agentLookup: true } : {}),
+        ...(options?.viewerLookup === false || options?.agentLookup
+          ? { agentLookup: true }
+          : {}),
       }),
     subscribeList: (listener: Listener, options?: { traffic?: boolean }) =>
       subscribe(listListeners, listener, options?.traffic === false),

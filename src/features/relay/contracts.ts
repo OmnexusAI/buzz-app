@@ -308,7 +308,13 @@ export type ChannelWindow = Readonly<{
  * become known to the viewer's traffic. Rechecks and agents' lookups leave
  * that as it was. */
 export type ChannelReadOptions = ReadOptions &
-  Pick<ReadFilter, "consistency"> & { viewerLookup?: boolean };
+  Pick<ReadFilter, "consistency"> & {
+    viewerLookup?: boolean;
+    /** An agent's read, whoever the channels it finds become known to: what it
+     * applies never changes the channel list's status or error. `viewerLookup:
+     * false` implies it. */
+    agentLookup?: boolean;
+  };
 export type PublicChannelSearch = Readonly<{
   channels: readonly ChannelSummary[];
   /** The metadata read stopped at its bound, so some channels were not checked. */
