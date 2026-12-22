@@ -470,7 +470,8 @@ export interface ChannelQueries {
    * becomes known for agents alone, before any read of it, so what discovery
    * then takes is not admitted as the viewer's traffic. Rejects, marking
    * nothing, until the channel list is ready (as `resolve` with
-   * `viewerLookup: false` does). */
+   * `viewerLookup: false` does), except that channels it already knows pass
+   * while the list is in `error`. */
   beginAgentLookup?(channelIds: readonly string[]): void;
   /** Applies signed channel metadata and rosters a read returned, as a scan
    * does, so a decision then reads what discovery took. */

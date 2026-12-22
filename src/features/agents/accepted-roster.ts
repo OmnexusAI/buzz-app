@@ -169,7 +169,11 @@ export async function acceptedRoster(
   }
   if (answer?.status !== "settled") {
     // Rejects when a read fails, which leaves the channel unconfirmed.
-    await channels.settleMembership?.([id], { signal, consistency: "strong" });
+    await channels.settleMembership?.([id], {
+      signal,
+      consistency: "strong",
+      viewerLookup: false,
+    });
     signal.throwIfAborted();
     answer = channels.currentRoster(id);
   }
