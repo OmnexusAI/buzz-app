@@ -2207,10 +2207,14 @@ export function createReadState({
               throw new Error("Invalid read frontier");
             const before = localState(current, now());
             const frontiers: Record<string, number> = {};
+            // An explicit read also advances this device's own position where
+            // another device has read farther.
             for (const { channelId, timestamp } of live)
               if (
                 (effectiveFrontier(before, channelId, channelId) ?? -1) <
-                timestamp
+                  timestamp ||
+                (timestamp > floor() &&
+                  (ownValue(current.own, channelId) ?? 0) < timestamp)
               )
                 frontiers[channelId] = timestamp;
             const advanced = Object.keys(frontiers);

@@ -322,6 +322,50 @@ describe("durable read-state owner", () => {
     expect(f.journal()?.revision).toBe(revision + 1);
     expect(owner.localUnread("thread:root")).toBeDefined();
   });
+  it("a read of several channels publishes this device's own read position where another device has read farther", async () => {
+    const f = fixture();
+    const owner = f.make();
+    await owner.ready;
+    await owner.read("room", 5, () => true);
+    await owner.flush();
+    f.reader.read.mockResolvedValueOnce([
+      signReadState(
+        {
+          slot: "b".repeat(32),
+          createdAt: 90,
+          blob: { v: 1, client_id: "peer", contexts: { room: 50 } },
+        },
+        f.key.secret,
+        100,
+      ),
+    ]);
+    await owner.refresh();
+    expect(owner.state().frontiers.room).toBe(50);
+    const reading = () => {
+      const keys = ["room"];
+      return [
+        {
+          channelId: "room",
+          timestamp: 10,
+          keys,
+          valid: () => true,
+          fence: owner.captureLocalUnread(
+            keys,
+            owner.captureLocalUnreadRevision(),
+          ),
+        },
+      ];
+    };
+    const { result } = await owner.readChannels(reading());
+    expect(result).toMatchObject({ sync: "pending" });
+    await owner.flush();
+    expect(Object.values(f.own())).toEqual([{ room: 10 }]);
+    expect(owner.state().frontiers.room).toBe(50);
+    // Its own position now covers the read: nothing more to write.
+    const revision = f.journal()?.revision;
+    expect((await owner.readChannels(reading())).result).toBeUndefined();
+    expect(f.journal()?.revision).toBe(revision);
+  });
   it("clears the marks under a channel read with others, even where its read position stays put", async () => {
     const f = fixture();
     const owner = f.make();

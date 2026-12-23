@@ -335,14 +335,25 @@ it("Mark all as read clears the Marks as unread another window saved just before
         ?.preview?.id,
     ).toBe(hex("b")),
   );
-  h.relay.write(applied(1));
+  h.relay.write(applied(2));
   // The conversation was read through its last message, then marked unread:
   // saved, and not yet loaded by this window.
   h.markUnreadElsewhere(CHANNEL, 1796742805);
   h.markUnreadElsewhere(`thread:${root}`);
   expect(h.markedUnread(CHANNEL)).toBe(true);
   await h.session.unread.markAllChannelsRead();
-  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
+  await vi.waitFor(() =>
+    expect(h.relay.writes()[0]?.body).toMatchObject({
+      intents: [
+        { type: "mark_through", target: { channel_id: CHANNEL } },
+        {
+          type: "mark_through",
+          target: { channel_id: CHANNEL, root_id: root },
+        },
+      ],
+    }),
+  );
+  expect(h.relay.writes()).toHaveLength(1);
   // The read position has nowhere to go; the marks are cleared all the same.
   expect(h.frontiers()[CHANNEL]).toBe(1796742805);
   expect(h.markedUnread(CHANNEL)).toBe(false);
