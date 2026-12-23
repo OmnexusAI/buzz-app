@@ -280,10 +280,19 @@ export async function removeAgentFromChannels(
   // for example when the outbox is full. Each holds its outcome, handled as
   // it starts, so a refusal waits unhandled for nothing.
   const operations: { done: Promise<string[]>; event?: string }[] = [];
+  // A relay can archive a channel, such as an ended Huddle, without
+  // republishing its metadata, so only the refusal says so. Membership there
+  // is inert, as in the archived channels already skipped.
+  const archived = new Set<string>();
   const settle = (id: string, done: Promise<unknown>) =>
     done.then(
       () => [],
-      (error: unknown) => [`${label(id)}: ${reason(error)}`],
+      (error: unknown) => {
+        if (!/\bchannel is archived$/i.test(reason(error)))
+          return [`${label(id)}: ${reason(error)}`];
+        archived.add(id);
+        return [];
+      },
     );
   let enqueueFailure: unknown;
   try {
@@ -343,12 +352,11 @@ export async function removeAgentFromChannels(
   if (failed.length) throw new Error(`It couldn't leave ${failed.join("; ")}`);
   // Confirm each channel against its own fresh roster: a cached loaded roster
   // may still list the agent after the relay removed it.
+  const open = pending.filter(({ id }) => !archived.has(id));
   const listed = await Promise.all(
-    pending.map(({ id }) =>
-      session.channelWrites.listsMember(id, pubkey, signal),
-    ),
+    open.map(({ id }) => session.channelWrites.listsMember(id, pubkey, signal)),
   );
-  const remaining = pending.filter((_, index) => listed[index]);
+  const remaining = open.filter((_, index) => listed[index]);
   if (remaining.length)
     throw new Error(
       `The relay did not confirm it left ${remaining.map(({ id }) => label(id)).join(", ")}. Retry.`,

@@ -212,6 +212,39 @@ it("skips archived channels, where the relay refuses membership changes", async 
   expect(instance.session.outbox?.snapshot()).toEqual([]);
 });
 
+it("finishes when the relay refuses a removal from a channel it archived without saying so", async () => {
+  const stale = `${"b".repeat(8)}-channel`;
+  const { fixture, instance } = setup(
+    viewer,
+    { [stale]: [agent.pubkey, viewer.pubkey] },
+    ({ transport }) => {
+      const writer = transport.writer;
+      if (!writer) throw new Error("fixture writer missing");
+      const publish = writer.publish.bind(writer);
+      writer.publish = (event, signal) =>
+        event.kind === 9001
+          ? Promise.reject<void>(
+              new PublishRejected("invalid: channel is archived"),
+            )
+          : publish(event, signal);
+    },
+  );
+  await removeAgentFromChannels(
+    {
+      ...instance.session,
+      channels: {
+        list: () => ({
+          channels: [{ id: stale, members: [agent.pubkey] }],
+        }),
+      },
+    } as unknown as typeof instance.session,
+    agent.pubkey,
+    new AbortController().signal,
+  );
+  expect(fixture.channels[stale]).toContain(agent.pubkey);
+  expect(instance.session.outbox?.snapshot()).toEqual([]);
+});
+
 it("signs a new channel removal instead of resending one the relay would refuse as stale", async () => {
   const { fixture, instance } = setup();
   const removeFromChannels = () =>
