@@ -279,7 +279,7 @@ describe("durable read-state owner", () => {
     }
   });
 
-  it("reads several channels in one save, leaving out a stale one and one already read that far", async () => {
+  it("reads several channels in one save, leaving out stale ones and one already read that far", async () => {
     const f = fixture();
     const owner = f.make();
     const second = f.make();
@@ -290,11 +290,13 @@ describe("durable read-state owner", () => {
       channelId: string,
       timestamp: number,
       valid = () => true,
+      keys = [channelId],
     ) => ({
       channelId,
       timestamp,
+      keys,
       valid,
-      fence: owner.captureLocalUnread([channelId], cut),
+      fence: owner.captureLocalUnread(keys, cut),
     });
     const reading = [
       channel("room", 20),
@@ -302,19 +304,49 @@ describe("durable read-state owner", () => {
       channel("marked", 22),
       channel("revoked", 23, () => false),
       channel("read", 25),
+      channel("threaded", 26, () => true, ["threaded", "thread:root"]),
     ];
-    // Another window's mark unread, saved after the click.
+    // Another window's marks unread, saved after the click: a channel, and
+    // a thread held in one.
     await second.markLocalUnread("marked", () => true);
+    await second.markLocalUnread("thread:root", () => true);
     const revision = f.journal()?.revision ?? 0;
     const { result, stale } = await owner.readChannels(reading);
     expect(result).toMatchObject({ durability: "saved", sync: "pending" });
-    expect(stale).toEqual(["marked", "revoked"]);
+    expect(stale).toEqual(["marked", "revoked", "threaded"]);
     expect(f.journal()?.state.frontiers).toEqual({
       read: 30,
       room: 20,
       other: 21,
     });
     expect(f.journal()?.revision).toBe(revision + 1);
+    expect(owner.localUnread("thread:root")).toBeDefined();
+  });
+  it("clears the marks under a channel read with others, even where its read position stays put", async () => {
+    const f = fixture();
+    const owner = f.make();
+    const second = f.make();
+    await Promise.all([owner.ready, second.ready]);
+    await owner.read("room", 30, () => true);
+    // Marks another window saved before the click.
+    const keys = ["room", "thread:root"];
+    for (const key of keys) await second.markLocalUnread(key, () => true);
+    const { result, stale } = await owner.readChannels([
+      {
+        channelId: "room",
+        timestamp: 25,
+        keys,
+        valid: () => true,
+        fence: owner.captureLocalUnread(keys),
+      },
+    ]);
+    expect(result).toMatchObject({ durability: "saved", sync: "local-only" });
+    expect(stale).toEqual([]);
+    expect(keys.map((key) => owner.localUnread(key))).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(f.journal()?.state.frontiers.room).toBe(30);
   });
 
   it("saves intent and exact signed event before publishing, then confirms the coordinate", async () => {

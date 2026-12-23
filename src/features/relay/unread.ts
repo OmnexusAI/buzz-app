@@ -419,9 +419,12 @@ export interface UnreadCapability {
    * `undefined` when it previews none; the newest message loaded here raises
    * it, and a channel with neither is skipped. Never the click's own time: a
    * message arriving later that second would read as seen on other clients.
-   * Its place and unread revisions are reserved at the call. `stale` names the
-   * channels left out because access changed or a newer mark unread was saved
-   * first. Saves nothing on a host without read-state sync. */
+   * Its place and unread revisions are reserved at the call. As a single
+   * channel's read does, it clears a mark unread saved before the click, on
+   * the channel or on a message or thread of it held here, even where the
+   * read position stays put. `stale` names the channels left out because
+   * access changed or a newer mark unread, on any of those, was saved first.
+   * Saves nothing on a host without read-state sync. */
   markChannelsReadThrough?(
     through: ReadonlyMap<string, number | undefined>,
   ): Promise<{ result?: ReadMutationResult; stale: ReadonlySet<string> }>;
@@ -4241,6 +4244,19 @@ export function createUnread({
       }
     });
   }
+  /** A channel's key and those of its messages and threads held here: what a
+   * read of the channel fences on and clears. */
+  function retainedKeys(channelId: string) {
+    const keys = new Set([channelId]);
+    for (const { event, rootId } of byChannel.get(channelId) ?? []) {
+      keys.add(`msg:${event.id}`);
+      if (rootId) keys.add(`thread:${rootId}`);
+      // A retained top-level message establishes its thread's channel even
+      // when that thread's replies are outside our bounded evidence window.
+      if (!threadReference(event)) keys.add(`thread:${event.id}`);
+    }
+    return keys;
+  }
   // Capture evidence and time once per click, including every channel in a sweep.
   function channelReadIntent(
     channelId: string,
@@ -4266,14 +4282,7 @@ export function createUnread({
             (newest, { event }) => Math.max(newest, event.created_at),
             clickedAt,
           );
-    const keys = new Set([channelId]);
-    for (const { event, rootId } of rows) {
-      keys.add(`msg:${event.id}`);
-      if (rootId) keys.add(`thread:${rootId}`);
-      // A retained top-level message establishes its thread's channel even
-      // when that thread's replies are outside our bounded evidence window.
-      if (!threadReference(event)) keys.add(`thread:${event.id}`);
-    }
+    const keys = retainedKeys(channelId);
     const valid = channelIntentValid(channelId);
     const visit = visits.get(channelId) ?? 0;
     const undoValid = () => valid() && (visits.get(channelId) ?? 0) === visit;
@@ -5119,11 +5128,15 @@ export function createUnread({
       // One saved revision cut and each channel's place, reserved now: a mark
       // unread saved after this call is newer than the click.
       const savedCut = reads.captureLocalUnreadRevision();
-      const reading = added.map((channel) => ({
-        ...channel,
-        valid: channelIntentValid(channel.channelId),
-        fence: reads.captureLocalUnread([channel.channelId], savedCut),
-      }));
+      const reading = added.map((channel) => {
+        const keys = [...retainedKeys(channel.channelId)];
+        return {
+          ...channel,
+          keys,
+          valid: channelIntentValid(channel.channelId),
+          fence: reads.captureLocalUnread(keys, savedCut),
+        };
+      });
       const { result, stale } = await serializeChannels(
         reading.map(({ channelId }) => channelId),
         () => reads.readChannels(reading),

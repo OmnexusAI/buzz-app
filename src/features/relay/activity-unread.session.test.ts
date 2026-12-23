@@ -2,6 +2,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ActivityApiHost } from "./activity-api";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { LiveCallbacks, LiveProvenance, OwnFilter, OwnSink } from "./live";
+import { overrideActive } from "./read-state-model";
 import { readJournal, type ReadJournal } from "./read-state-storage";
 import { createRelaySession } from "./session";
 import { hasUnread } from "./inbox";
@@ -148,24 +149,43 @@ function setup(
     frontiers: () => journal?.state.frontiers ?? {},
     /** How many times read state has been saved. */
     revision: () => journal?.revision ?? 0,
-    /** Another window's synced Mark as unread, saved to the shared journal. */
-    markUnreadElsewhere(channelId: string) {
+    /** Whether the saved read state has the conversation marked unread. */
+    markedUnread: (channelId: string) =>
+      overrideActive(
+        journal?.state.overrides[channelId],
+        journal?.state.frontiers[channelId],
+      ),
+    /** Another window's Mark as unread, saved to the shared journal: synced
+     * for a conversation (read through `readThrough` first, when given), on
+     * this device for a thread. */
+    markUnreadElsewhere(key: string, readThrough?: number) {
       if (!journal) throw new Error("Read state not saved yet");
+      const revision = journal.revision + 1;
+      const frontiers = {
+        ...journal.state.frontiers,
+        ...(readThrough !== undefined && { [key]: readThrough }),
+      };
       journal = readJournal(
-        {
-          ...journal,
-          state: {
-            ...journal.state,
-            overrides: {
-              ...journal.state.overrides,
-              [channelId]: {
-                set: Math.floor(Date.now() / 1000),
-                clear: 0,
-                baseline: 0,
+        key.startsWith("thread:")
+          ? {
+              ...journal,
+              revision,
+              localUnread: { ...journal.localUnread, [key]: revision },
+            }
+          : {
+              ...journal,
+              state: {
+                frontiers,
+                overrides: {
+                  ...journal.state.overrides,
+                  [key]: {
+                    set: Math.floor(Date.now() / 1000),
+                    clear: 0,
+                    baseline: frontiers[key] ?? 0,
+                  },
+                },
               },
             },
-          },
-        },
         viewer.pubkey,
       );
     },
@@ -264,6 +284,63 @@ it("Mark all as read saves those read positions in one write, leaving out a conv
       ],
     }),
   );
+});
+
+it("Mark all as read leaves out a conversation whose thread was marked unread since the click", async () => {
+  const second = "second";
+  const h = listed([
+    conversationRow(CHANNEL, { unread: true, preview: hex("b") }),
+    conversationRow(second, { unread: true, preview: hex("c") }),
+  ]);
+  // A thread held here, with nothing unread in it.
+  const root = message(h.viewer, CHANNEL, "root", 1796742000);
+  h.receive([
+    roster(h.relayKey, second, [h.viewer.pubkey], 10),
+    metadata(h.relayKey, second, second, 10),
+    root,
+  ]);
+  await h.session.unread.ensure();
+  await vi.waitFor(() =>
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`channel:${second}`)?.preview
+        ?.id,
+    ).toBe(hex("c")),
+  );
+  h.relay.write(applied(1));
+  const done = h.session.unread.markAllChannelsRead();
+  h.markUnreadElsewhere(`thread:${root.id}`);
+  await done;
+  // Reading the conversation past the thread would end its mark.
+  expect(h.frontiers()[CHANNEL]).toBeUndefined();
+  expect(h.frontiers()[second]).toBe(1796742805);
+  await vi.waitFor(() =>
+    expect(h.relay.writes()[0]?.body).toMatchObject({
+      intents: [{ type: "mark_through", target: { channel_id: second } }],
+    }),
+  );
+});
+
+it("Mark all as read clears a conversation's Mark as unread that another window saved just before the click", async () => {
+  const h = listed([
+    conversationRow(CHANNEL, { unread: true, preview: hex("b") }),
+  ]);
+  await h.session.unread.ensure();
+  await vi.waitFor(() =>
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)
+        ?.preview?.id,
+    ).toBe(hex("b")),
+  );
+  h.relay.write(applied(1));
+  // Read through its last message, then marked unread: saved, and not yet
+  // loaded by this window.
+  h.markUnreadElsewhere(CHANNEL, 1796742805);
+  expect(h.markedUnread(CHANNEL)).toBe(true);
+  await h.session.unread.markAllChannelsRead();
+  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
+  // The read position has nowhere to go; the mark is cleared all the same.
+  expect(h.frontiers()[CHANNEL]).toBe(1796742805);
+  expect(h.markedUnread(CHANNEL)).toBe(false);
 });
 
 it("Mark all as read in shadow mode marks the relay's row read and saves no read position for it", async () => {
