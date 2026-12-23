@@ -2423,6 +2423,7 @@ export function createRelaySession(
         projection: unread.messageProjection,
         display: activityMode === "on" ? "relay" : "local",
         connection: () => liveGeneration,
+        markChannelsReadThrough: unread.markChannelsReadThrough,
       })
     : unread.capability;
   if (relayActivity && activityMode === "on") {

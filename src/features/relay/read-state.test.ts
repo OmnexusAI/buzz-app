@@ -3468,6 +3468,32 @@ describe("expiring unread (version 2)", () => {
     });
   });
 
+  it("a read of several channels publishes a synced mark's clear though no read position moves, and then has nothing to write", async () => {
+    const f = fixture(T);
+    const owner = await started(f);
+    await owner.read("room", 30, () => true);
+    await owner.markLocalUnread("room", () => true);
+    await owner.flush();
+    f.setNow(T + 1);
+    const read = () =>
+      owner.readChannels([
+        {
+          channelId: "room",
+          timestamp: 25,
+          keys: ["room"],
+          valid: () => true,
+          fence: owner.captureLocalUnread(["room"]),
+        },
+      ]);
+    expect((await read()).result?.sync).toBe("pending");
+    expect(active(owner)).toBe(false);
+    await owner.flush();
+    expect(f.unread()?.["ov_c:room"]).toBeGreaterThan(T);
+    const revision = f.journal()?.revision;
+    expect((await read()).result).toBeUndefined();
+    expect(f.journal()?.revision).toBe(revision);
+  });
+
   it("a captured read fence refuses a synced mark unread another window saved after the cut", async () => {
     const f = fixture(T);
     const owner = await started(f);

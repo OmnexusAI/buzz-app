@@ -34,6 +34,7 @@ import type { ReadTarget } from "./read-state-model";
 import { threadReference } from "./thread-reference";
 import type {
   InboxMessageProjection,
+  MarkChannelsReadThrough,
   ReadingHandle,
   ThreadActivitySnapshot,
   UnreadCapability,
@@ -366,6 +367,10 @@ export type ActivityUnreadOptions = Readonly<{
   /** Changes when the relay connection does, so a repeated read is sent
    * again once rows may be stale. */
   connection?: () => unknown;
+  /** `createUnread`'s batch save of read positions for channels only the
+   * relay's list shows unread; Mark all as read follows it with their relay
+   * marks. */
+  markChannelsReadThrough: MarkChannelsReadThrough;
 }>;
 
 /** The store's rows, indexed per channel once per change. */
@@ -905,6 +910,7 @@ function rowMarks(
   display: "local" | "relay",
   intents: ActivityIntents,
   send: Send,
+  markChannelsReadThrough: MarkChannelsReadThrough,
 ) {
   const versions = new Map<string, number>();
   const touchScope = (target: ActivityTarget) => {
@@ -995,7 +1001,10 @@ function rowMarks(
       // A conversation the relay shows unread may have no message loaded
       // here, and other clients read its NIP-RS position: save one through
       // the newest message its swept rows preview.
-      const through = new Map<string, number | undefined>();
+      const swept = new Map<
+        string,
+        { at: number | undefined; roots: string[] }
+      >();
       if (warm && display === "relay")
         for (const { target } of warm.all) {
           const { channelId, rootId } = target;
@@ -1004,16 +1013,15 @@ function rowMarks(
               ? { kind: "thread", channelId, rootId }
               : { kind: "channel", channelId },
           )?.preview?.createdAt;
-          const newest = through.get(channelId);
-          through.set(
-            channelId,
-            at === undefined ? newest : Math.max(newest ?? 0, at),
-          );
+          const channel = swept.get(channelId) ?? { at: undefined, roots: [] };
+          if (at !== undefined) channel.at = Math.max(channel.at ?? 0, at);
+          if (rootId) channel.roots.push(rootId);
+          swept.set(channelId, channel);
         }
       // Both reserve their place at the click, before either save runs.
       const [result, added] = await Promise.all([
         base.markAllChannelsRead(channelIds),
-        through.size ? base.markChannelsReadThrough?.(through) : undefined,
+        swept.size ? markChannelsReadThrough(swept) : undefined,
       ]);
       // A channel marked unread since the click keeps its relay rows unread.
       if (warm)
@@ -1081,6 +1089,7 @@ export function createActivityUnread({
   projection,
   display = "relay",
   connection = () => 0,
+  markChannelsReadThrough,
 }: ActivityUnreadOptions): UnreadCapability {
   const rows = new RelayRows(store);
   const intents = new ActivityIntents(rows, base, event);
@@ -1106,6 +1115,15 @@ export function createActivityUnread({
       connection,
     ),
     ...readMarks(base, intents, send),
-    ...rowMarks(base, rows, store, event, display, intents, send),
+    ...rowMarks(
+      base,
+      rows,
+      store,
+      event,
+      display,
+      intents,
+      send,
+      markChannelsReadThrough,
+    ),
   });
 }

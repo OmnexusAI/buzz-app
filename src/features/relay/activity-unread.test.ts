@@ -54,6 +54,8 @@ const unreadIds = (unread: UnreadCapability) =>
     .map((item) => item.id);
 
 /** NIP-RS with one unread channel, two threads and an Inbox of three. */
+/** These sessions have no read state to save positions in. */
+const noBatch = async () => ({ stale: new Set<string>() });
 function nipRs() {
   const inbox: InboxSnapshot = {
     status: "ready",
@@ -172,6 +174,7 @@ async function setup(
     store,
     viewer: me.pubkey,
     event: (id) => byId.get(id),
+    markChannelsReadThrough: noBatch,
   });
   return {
     relay,
@@ -736,6 +739,7 @@ test("display local keeps base UI reads while still sending dwell mark_read", as
     viewer: me.pubkey,
     event: (id) => h.event.get(id),
     display: "local",
+    markChannelsReadThrough: noBatch,
   });
   await h.loaded();
   expect(shadow.snapshot({ kind: "channel", channelId: CHANNEL })).toBe(

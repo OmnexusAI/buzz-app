@@ -149,6 +149,8 @@ function setup(
     frontiers: () => journal?.state.frontiers ?? {},
     /** How many times read state has been saved. */
     revision: () => journal?.revision ?? 0,
+    /** The device-only Marks as unread saved, by key. */
+    localUnread: () => journal?.localUnread ?? {},
     /** Whether the saved read state has the conversation marked unread. */
     markedUnread: (channelId: string) =>
       overrideActive(
@@ -320,9 +322,11 @@ it("Mark all as read leaves out a conversation whose thread was marked unread si
   );
 });
 
-it("Mark all as read clears a conversation's Mark as unread that another window saved just before the click", async () => {
+it("Mark all as read clears the Marks as unread another window saved just before the click, on a conversation and on a thread of it not loaded here", async () => {
+  const root = hex("e");
   const h = listed([
     conversationRow(CHANNEL, { unread: true, preview: hex("b") }),
+    threadRow(root, CHANNEL),
   ]);
   await h.session.unread.ensure();
   await vi.waitFor(() =>
@@ -332,15 +336,76 @@ it("Mark all as read clears a conversation's Mark as unread that another window 
     ).toBe(hex("b")),
   );
   h.relay.write(applied(1));
-  // Read through its last message, then marked unread: saved, and not yet
-  // loaded by this window.
+  // The conversation was read through its last message, then marked unread:
+  // saved, and not yet loaded by this window.
   h.markUnreadElsewhere(CHANNEL, 1796742805);
+  h.markUnreadElsewhere(`thread:${root}`);
   expect(h.markedUnread(CHANNEL)).toBe(true);
   await h.session.unread.markAllChannelsRead();
   await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
-  // The read position has nowhere to go; the mark is cleared all the same.
+  // The read position has nowhere to go; the marks are cleared all the same.
   expect(h.frontiers()[CHANNEL]).toBe(1796742805);
   expect(h.markedUnread(CHANNEL)).toBe(false);
+  expect(h.localUnread()).toEqual({});
+});
+
+it("Mark all as read leaves out a conversation whose thread, not loaded here, was marked unread since the click", async () => {
+  const threaded = "threaded";
+  const root = hex("e");
+  const h = listed([
+    conversationRow(CHANNEL, { unread: true, preview: hex("b") }),
+    // Only this thread is unread in its conversation.
+    threadRow(root, threaded),
+  ]);
+  h.receive([
+    roster(h.relayKey, threaded, [h.viewer.pubkey], 10),
+    metadata(h.relayKey, threaded, threaded, 10),
+  ]);
+  await h.session.unread.ensure();
+  await vi.waitFor(() =>
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)
+        ?.preview?.id,
+    ).toBe(hex("b")),
+  );
+  h.relay.write(applied(1));
+  const done = h.session.unread.markAllChannelsRead();
+  h.markUnreadElsewhere(`thread:${root}`);
+  await done;
+  expect(h.frontiers()[threaded]).toBeUndefined();
+  expect(h.frontiers()[CHANNEL]).toBe(1796742805);
+  // The thread's relay row stays unread too.
+  await vi.waitFor(() =>
+    expect(h.relay.writes()[0]?.body).toMatchObject({
+      intents: [{ type: "mark_through", target: { channel_id: CHANNEL } }],
+    }),
+  );
+});
+
+it("Mark all as read in a workspace saves read positions for its conversations only, one with just an unread thread among them", async () => {
+  const [inside, outside] = ["inside", "outside"];
+  const h = listed([
+    threadRow(hex("e"), inside),
+    conversationRow(outside, { unread: true, preview: hex("c") }),
+  ]);
+  h.receive(
+    [inside, outside].flatMap((id) => [
+      roster(h.relayKey, id, [h.viewer.pubkey], 10),
+      metadata(h.relayKey, id, id, 10),
+    ]),
+  );
+  await h.session.unread.ensure();
+  await vi.waitFor(() =>
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`channel:${outside}`)
+        ?.preview?.id,
+    ).toBe(hex("c")),
+  );
+  h.relay.write(applied(1));
+  await h.session.unread.markAllChannelsRead(new Set([inside]));
+  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
+  expect(h.frontiers()[inside]).toBe(1796742805);
+  expect(h.frontiers()[outside]).toBeUndefined();
 });
 
 it("Mark all as read in shadow mode marks the relay's row read and saves no read position for it", async () => {
