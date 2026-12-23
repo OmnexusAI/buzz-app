@@ -279,6 +279,44 @@ describe("durable read-state owner", () => {
     }
   });
 
+  it("reads several channels in one save, leaving out a stale one and one already read that far", async () => {
+    const f = fixture();
+    const owner = f.make();
+    const second = f.make();
+    await Promise.all([owner.ready, second.ready]);
+    await owner.read("read", 30, () => true);
+    const cut = owner.captureLocalUnreadRevision();
+    const channel = (
+      channelId: string,
+      timestamp: number,
+      valid = () => true,
+    ) => ({
+      channelId,
+      timestamp,
+      valid,
+      fence: owner.captureLocalUnread([channelId], cut),
+    });
+    const reading = [
+      channel("room", 20),
+      channel("other", 21),
+      channel("marked", 22),
+      channel("revoked", 23, () => false),
+      channel("read", 25),
+    ];
+    // Another window's mark unread, saved after the click.
+    await second.markLocalUnread("marked", () => true);
+    const revision = f.journal()?.revision ?? 0;
+    const { result, stale } = await owner.readChannels(reading);
+    expect(result).toMatchObject({ durability: "saved", sync: "pending" });
+    expect(stale).toEqual(["marked", "revoked"]);
+    expect(f.journal()?.state.frontiers).toEqual({
+      read: 30,
+      room: 20,
+      other: 21,
+    });
+    expect(f.journal()?.revision).toBe(revision + 1);
+  });
+
   it("saves intent and exact signed event before publishing, then confirms the coordinate", async () => {
     const f = fixture();
     const owner = f.make();

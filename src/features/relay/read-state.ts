@@ -2163,6 +2163,95 @@ export function createReadState({
       undoOptions?: LocalUnreadUndo,
     ) =>
       mutate(key, undefined, false, valid, keys, fence, undefined, undoOptions),
+    /** One save for an explicit read of several channels with nothing unread
+     * loaded here, each through its own `timestamp`. A channel whose `valid`
+     * or fence fails inside the save is left out and named in `stale`; one
+     * already read that far is left out silently. No `result` when nothing
+     * was saved. */
+    readChannels: (
+      channels: readonly {
+        channelId: string;
+        timestamp: number;
+        valid: Validity;
+        fence: LocalUnreadFence;
+      }[],
+    ): Promise<{ result?: ReadMutationResult; stale: readonly string[] }> =>
+      queue(async () => {
+        await ready;
+        if (!journal)
+          throw new Error("Saved read state unavailable; retry storage first");
+        if (capability !== "frontier-sync")
+          throw new Error("Read-state sync unsupported by this host");
+        let stale: string[] = [];
+        try {
+          const checked = await Promise.all(
+            channels.map(async ({ channelId, timestamp, valid, fence }) => ({
+              channelId,
+              timestamp,
+              valid: await capturedValidity(valid, fence),
+            })),
+          );
+          const saved = await save((current) => {
+            const live = checked.filter(({ valid }) => valid(current));
+            stale = checked
+              .filter((channel) => !live.includes(channel))
+              .map(({ channelId }) => channelId);
+            if (
+              live.some(
+                ({ channelId, timestamp }) =>
+                  !contextId(channelId) || !uint32(timestamp),
+              )
+            )
+              throw new Error("Invalid read frontier");
+            const state = localState(current, now());
+            const frontiers: Record<string, number> = {};
+            for (const { channelId, timestamp } of live)
+              if (
+                (effectiveFrontier(state, channelId, channelId) ?? -1) <
+                timestamp
+              )
+                frontiers[channelId] = timestamp;
+            const keys = Object.keys(frontiers);
+            if (!keys.length) throw new ObservationExpired();
+            const revision = current.revision + 1;
+            const recent = { ...current.recent };
+            for (const key of keys) recent[key] = revision;
+            const kept = retainMarks(
+              current,
+              [current.state, { frontiers, overrides: {} }],
+              recent,
+            );
+            return {
+              ...current,
+              revision,
+              state: kept.state,
+              recent: kept.recent,
+              reserve: kept.reserve,
+              homes: kept.homes,
+              floor: kept.floor,
+              own: advanceOwn(current.own, frontiers, true),
+              capturedUndoVersions: invalidateCapturedUndoVersions(
+                current.capturedUndoVersions,
+                keys,
+              ),
+            };
+          });
+          health({ status: "pending", error: undefined });
+          schedule();
+          return {
+            result: {
+              operationId: `${saved.slot}:${saved.revision}`,
+              durability: "saved" as const,
+              sync: "pending" as const,
+            },
+            stale,
+          };
+        } catch (error) {
+          if (error instanceof ObservationExpired) return { stale };
+          health({ status: "error", error: errorText(error) });
+          throw error;
+        }
+      }),
     /** Atomic explicit subtree read; local-only hosts clear intent without
      * fabricating frontiers. A `quiet` save (a row's `seen:` marks) reads
      * nothing, so it is counted apart from unread intent (`intentRevision`). */

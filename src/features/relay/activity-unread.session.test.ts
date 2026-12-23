@@ -146,6 +146,29 @@ function setup(
     snapshot,
     /** The read positions saved for NIP-RS. */
     frontiers: () => journal?.state.frontiers ?? {},
+    /** How many times read state has been saved. */
+    revision: () => journal?.revision ?? 0,
+    /** Another window's synced Mark as unread, saved to the shared journal. */
+    markUnreadElsewhere(channelId: string) {
+      if (!journal) throw new Error("Read state not saved yet");
+      journal = readJournal(
+        {
+          ...journal,
+          state: {
+            ...journal.state,
+            overrides: {
+              ...journal.state.overrides,
+              [channelId]: {
+                set: Math.floor(Date.now() / 1000),
+                clear: 0,
+                baseline: 0,
+              },
+            },
+          },
+        },
+        viewer.pubkey,
+      );
+    },
     establish: (...args: Parameters<LiveCallbacks["established"]>) =>
       established(...args),
     state: (snapshot: Parameters<LiveCallbacks["state"]>[0]) => state(snapshot),
@@ -160,13 +183,30 @@ it("a cold start shows the saved relay row before any read", () => {
   expect(h.session.relayActivity?.snapshot().totals?.channel).toBe(1);
 });
 
-it("Mark all as read saves the read position of a conversation only the relay lists as unread", async () => {
-  const h = setup();
-  h.relay.read({
-    rows: [conversationRow(CHANNEL, { unread: true, preview: hex("b") })],
-    totals: totals({ channel: 1 }),
+/** A session whose relay answers the first list read with `rows`, so the
+ * list is fresh at once: a read scripted after `setup` waits out the failed
+ * first read's backoff. */
+function listed(rows: ReturnType<typeof conversationRow>[], flag = "1") {
+  const relay = scriptedRelay();
+  relay.read({
+    rows,
+    totals: totals({ channel: rows.length }),
     marker: "100.6",
   });
+  const h = setup(undefined, flag, keypair(), keypair(), {
+    activityApi: relay.host,
+  });
+  return { ...h, relay };
+}
+
+it("Mark all as read saves the read position of a conversation only the relay lists as unread", async () => {
+  const h = listed([
+    conversationRow(CHANNEL, {
+      unread: true,
+      preview: hex("b"),
+      createdAt: 1796742900,
+    }),
+  ]);
   await h.session.unread.ensure();
   await vi.waitFor(() =>
     expect(
@@ -179,7 +219,74 @@ it("Mark all as read saves the read position of a conversation only the relay li
   h.relay.write(applied(1));
   await h.session.unread.markAllChannelsRead();
   await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
-  expect(h.frontiers()[CHANNEL]).toBeGreaterThan(0);
+  // Through the previewed message's time, not the click's: a message that
+  // arrives later that second stays unread on other clients too.
+  expect(h.frontiers()[CHANNEL]).toBe(1796742900);
+});
+
+it("Mark all as read saves those read positions in one write, leaving out a conversation marked unread since the click", async () => {
+  const [second, marked] = ["second", "marked"];
+  const h = listed([
+    conversationRow(CHANNEL, { unread: true, preview: hex("b") }),
+    conversationRow(second, { unread: true, preview: hex("c") }),
+    conversationRow(marked, { unread: true, preview: hex("d") }),
+  ]);
+  h.receive(
+    [second, marked].flatMap((id) => [
+      roster(h.relayKey, id, [h.viewer.pubkey], 10),
+      metadata(h.relayKey, id, id, 10),
+    ]),
+  );
+  await h.session.unread.ensure();
+  await vi.waitFor(() =>
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`channel:${marked}`)?.preview
+        ?.id,
+    ).toBe(hex("d")),
+  );
+  h.relay.write(applied(2));
+  const before = h.revision();
+  const done = h.session.unread.markAllChannelsRead();
+  h.markUnreadElsewhere(marked);
+  await done;
+  expect(h.revision()).toBe(before + 1);
+  expect(h.frontiers()).toMatchObject({
+    [CHANNEL]: 1796742805,
+    [second]: 1796742805,
+  });
+  expect(h.frontiers()[marked]).toBeUndefined();
+  // Its relay row stays unread too.
+  await vi.waitFor(() =>
+    expect(h.relay.writes()[0]?.body).toMatchObject({
+      intents: [
+        { type: "mark_through", target: { channel_id: CHANNEL } },
+        { type: "mark_through", target: { channel_id: second } },
+      ],
+    }),
+  );
+});
+
+it("Mark all as read in shadow mode marks the relay's row read and saves no read position for it", async () => {
+  const h = listed(
+    [conversationRow(CHANNEL, { unread: true, preview: hex("b") })],
+    "shadow",
+  );
+  await h.session.unread.ensure();
+  await vi.waitFor(() =>
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)
+        ?.preview?.id,
+    ).toBe(hex("b")),
+  );
+  h.relay.write(applied(1));
+  await h.session.unread.markAllChannelsRead();
+  await vi.waitFor(() =>
+    expect(h.relay.writes()[0]?.body).toMatchObject({
+      intents: [{ type: "mark_through", target: { channel_id: CHANNEL } }],
+    }),
+  );
+  // The relay's rows are not shown, so local unread alone decides the sweep.
+  expect(h.frontiers()[CHANNEL]).toBeUndefined();
 });
 
 it("the relay's mutes decide once read this session, and not before carryover or in shadow mode", async () => {

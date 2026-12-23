@@ -993,14 +993,36 @@ function rowMarks(
           captured,
         );
       // A conversation the relay shows unread may have no message loaded
-      // here, and other clients read its NIP-RS position.
-      const result = await base.markAllChannelsRead(
-        channelIds,
-        warm && display === "relay"
-          ? new Set(warm.all.map(({ target }) => target.channelId))
-          : undefined,
-      );
-      if (warm) sendUntouched(warm);
+      // here, and other clients read its NIP-RS position: save one through
+      // the newest message its swept rows preview.
+      const through = new Map<string, number | undefined>();
+      if (warm && display === "relay")
+        for (const { target } of warm.all) {
+          const { channelId, rootId } = target;
+          const at = rows.row(
+            rootId
+              ? { kind: "thread", channelId, rootId }
+              : { kind: "channel", channelId },
+          )?.preview?.createdAt;
+          const newest = through.get(channelId);
+          through.set(
+            channelId,
+            at === undefined ? newest : Math.max(newest ?? 0, at),
+          );
+        }
+      // Both reserve their place at the click, before either save runs.
+      const [result, added] = await Promise.all([
+        base.markAllChannelsRead(channelIds),
+        through.size ? base.markChannelsReadThrough?.(through) : undefined,
+      ]);
+      // A channel marked unread since the click keeps its relay rows unread.
+      if (warm)
+        sendUntouched({
+          all: warm.all.filter(
+            ({ target }) => !added?.stale.has(target.channelId),
+          ),
+          captured: warm.captured,
+        });
       else
         void (async () => {
           await store.whenHydrated();
@@ -1011,7 +1033,7 @@ function rowMarks(
           if (rows.hasList())
             sendUntouched(plan(intents.all(channelIds, clickedAtSec)));
         })().catch(() => {});
-      return result;
+      return added?.result ? [...result, added.result] : result;
     },
     async markUnreadLocal(target: ReadTarget) {
       if (target.kind !== "message") touchScope(activityTarget(target));
